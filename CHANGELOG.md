@@ -1,5 +1,11 @@
 # react-native-view-shot
 
+## 6.4.0
+
+### Minor Changes
+
+- [#764](https://github.com/gre/react-native-view-shot/pull/764) [`82ba7e7`](https://github.com/gre/react-native-view-shot/commit/82ba7e7fe52acdb0512aed47ebc7c0906ad1e73f) Thanks [@bhumikabiyani](https://github.com/bhumikabiyani)! - Add `<MaskView>` (iOS and Android): its children render normally on screen but are replaced with a solid `maskColor` rectangle in captures. On Web and Windows it does not mask and warns in development.
+
 ## 6.3.1
 
 ### Patch Changes
