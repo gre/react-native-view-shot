@@ -66,8 +66,8 @@ public class CaptureDimensionsTest {
         @Override public String toString() { return w + "x" + h; }
     }
 
-    // Static so pooled mock bitmaps (ViewShot keeps a static reuse pool)
-    // created by an earlier test still record into the current test.
+    // ViewShot's static bitmap pool is cleared around each test (see setUp),
+    // so the mocks created here only record into these lists.
     private static final List<Size> encoded = new ArrayList<>();
     private static final List<Size> scaledTo = new ArrayList<>();
     private static final List<Boolean> scaleFilter = new ArrayList<>();
@@ -90,6 +90,8 @@ public class CaptureDimensionsTest {
 
     @Before
     public void setUp() {
+        // Mocked bitmaps recycled by other test classes must not be reused here.
+        ViewShot.clearBitmapPool();
         encoded.clear();
         scaledTo.clear();
         scaleFilter.clear();
@@ -122,6 +124,7 @@ public class CaptureDimensionsTest {
 
     @After
     public void tearDown() {
+        ViewShot.clearBitmapPool();
         bitmapStatics.close();
         points.close();
     }
