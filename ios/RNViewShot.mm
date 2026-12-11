@@ -35,6 +35,31 @@ static UIWindow *RNViewShotScreenWindow(void)
   return nil;
 }
 
+// An alert is its own window, often the key window, so captureScreen draws every
+// visible window of the scene, lowest first. drawViewHierarchyInRect replaces the pixels under it
+// instead of blending, so each window gets its own image first.
+static BOOL RNViewShotDrawWindows(UIWindow *keyWindow, CGSize size)
+{
+  CGFloat sx = size.width / keyWindow.bounds.size.width;
+  CGFloat sy = size.height / keyWindow.bounds.size.height;
+  NSArray<UIWindow *> *windows = [keyWindow.windowScene.windows sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
+    return [@(a.windowLevel) compare:@(b.windowLevel)];
+  }];
+  BOOL success = NO;
+  for (UIWindow *window in windows) {
+    if (window.hidden || window.alpha <= 0) continue;
+    CGRect frame = CGRectMake(window.frame.origin.x * sx, window.frame.origin.y * sy, window.frame.size.width * sx, window.frame.size.height * sy);
+    __block BOOL drawn = NO;
+    UIImage *layer = [[[UIGraphicsImageRenderer alloc] initWithSize:frame.size] imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+      // NO: draw the frame that is on screen now, without waiting for a new one.
+      drawn = [window drawViewHierarchyInRect:(CGRect){CGPointZero, frame.size} afterScreenUpdates:NO];
+    }];
+    [layer drawInRect:frame];
+    success = success || drawn;
+  }
+  return success;
+}
+
 static NSString *const kRNViewShotMaskPrefix = @"rn-view-shot-mask:";
 
 static NSString *RNViewShotGetNativeId(UIView *view)
@@ -277,6 +302,9 @@ RCT_EXPORT_METHOD(captureRef:(nonnull NSNumber *)target
         }
         [rendered.layer renderInContext:rendererContext.CGContext];
         success = YES;
+      }
+      else if ([target intValue] == -1) {
+        success = RNViewShotDrawWindows((UIWindow *)rendered, size);
       }
       else {
         // this doesn't work for large views and reports incorrect success even though the image is blank

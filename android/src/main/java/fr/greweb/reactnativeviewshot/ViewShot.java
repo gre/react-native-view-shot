@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -26,6 +27,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.Window;
+import android.view.WindowManager;
 import android.widget.ScrollView;
 
 import com.facebook.react.bridge.Promise;
@@ -615,6 +617,7 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
             final List<MaskInfo> screenMasks = new ArrayList<>();
             final Bitmap windowBitmap = tryPixelCopyCaptureScreen(view, screenMasks);
             if (windowBitmap != null) {
+                drawWindowsAbove(windowBitmap, view);
                 return encodeWindowBitmap(windowBitmap, os, screenMasks);
             }
         }
@@ -867,6 +870,9 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
 
             drawMasks(c, maskInfosRef.get());
 
+            // Below Android 8 captureScreen has no window copy and comes here, so add the windows here too.
+            if (tag == -1) drawWindowsAbove(originalBitmap, view);
+
             if (width != null && height != null && (width != w || height != h)) {
                 final Bitmap scaledBitmap = Bitmap.createScaledBitmap(bitmap, width, height, true);
                 // We reached here so runOnUiThreadBlocking returned successfully
@@ -913,6 +919,175 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
             }
         }
     }
+
+    //region Windows above the activity (alerts, dialogs, Modal)
+    /** A window above the activity, read on the UI thread. */
+    private static final class WindowLayer {
+        final View root;
+        final int left;
+        final int top;
+        final int width;
+        final int height;
+        final float dimAmount;
+        @Nullable final Bitmap software;
+
+        WindowLayer(View root, int left, int top, float dimAmount, @Nullable Bitmap software) {
+            this.root = root;
+            this.left = left;
+            this.top = top;
+            this.width = root.getWidth();
+            this.height = root.getHeight();
+            this.dimAmount = dimAmount;
+            this.software = software;
+        }
+    }
+
+    /**
+     * Alerts and dialogs (a React Native Modal too) open their own window, and the copy above
+     * holds only the activity's window. So each window above it is drawn on top, lowest first.
+     */
+    private void drawWindowsAbove(@NonNull final Bitmap bitmap, @NonNull final View contentView) {
+        final List<WindowLayer> layers = new ArrayList<>();
+        try {
+            runOnUiThreadBlocking(new CancellableUiTask() {
+                @Override
+                public void run(@NonNull AtomicBoolean cancelled) {
+                    final int[] origin = new int[2];
+                    contentView.getLocationOnScreen(origin);
+                    for (final View root : windowsAbove(contentView.getRootView())) {
+                        final int[] location = new int[2];
+                        root.getLocationOnScreen(location);
+                        final ViewGroup.LayoutParams params = root.getLayoutParams();
+                        final float dimAmount = params instanceof WindowManager.LayoutParams
+                                && (((WindowManager.LayoutParams) params).flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
+                                ? ((WindowManager.LayoutParams) params).dimAmount : 0f;
+                        // Below Android 14, PixelCopy cannot copy a dialog, so it is drawn here.
+                        final Bitmap software = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ? drawInSoftware(root) : null;
+                        layers.add(new WindowLayer(root, location[0] - origin[0], location[1] - origin[1], dimAmount, software));
+                    }
+                }
+            }, new AtomicBoolean(false));
+        } catch (final Throwable ex) {
+            Log.w(TAG, "Cannot read the windows above the activity", ex);
+            return;
+        }
+        final Canvas canvas = new Canvas(bitmap);
+        final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        for (final WindowLayer layer : layers) {
+            if (layer.dimAmount > 0f) {
+                // The system draws this dim between two windows, so no window holds it.
+                canvas.drawColor(Color.argb(Math.round(layer.dimAmount * 255), 0, 0, 0));
+            }
+            final Bitmap pixels = layer.software != null ? layer.software : copyWindow(layer.root);
+            if (pixels == null) continue;
+            // A dialog surface is bigger than its view by the same margin on each side, for the shadow.
+            canvas.drawBitmap(pixels,
+                    layer.left - (pixels.getWidth() - layer.width) / 2f,
+                    layer.top - (pixels.getHeight() - layer.height) / 2f,
+                    paint);
+            pixels.recycle();
+        }
+    }
+
+    // In a software draw a TextureView stays empty (Skia, video and maps draw into one). So for this
+    // one draw, its pixels go into its parent's overlay. A parent draws its overlay right after its
+    // children, so this is correct when the TextureView is the top child, as in a Skia canvas.
+    @NonNull
+    static Bitmap drawInSoftware(@NonNull final View root) {
+        final List<TextureView> textures = new ArrayList<>();
+        findTextureViews(root, textures);
+        final List<ViewGroup> parents = new ArrayList<>();
+        final List<BitmapDrawable> patches = new ArrayList<>();
+        final List<Boolean> willNotDraw = new ArrayList<>();
+        try {
+            for (final TextureView texture : textures) {
+                final ViewGroup parent = (ViewGroup) texture.getParent();
+                final Bitmap pixels = texture.getBitmap();
+                if (pixels == null) continue;
+                final BitmapDrawable patch = new BitmapDrawable(texture.getResources(), pixels);
+                patch.setBounds(texture.getLeft(), texture.getTop(), texture.getRight(), texture.getBottom());
+                parent.getOverlay().add(patch);
+                parents.add(parent);
+                patches.add(patch);
+                willNotDraw.add(parent.willNotDraw());
+                // A software draw skips draw(), where the overlay is drawn, on a view with nothing of its own to draw.
+                parent.setWillNotDraw(false);
+            }
+            final Bitmap bitmap = Bitmap.createBitmap(root.getWidth(), root.getHeight(), Bitmap.Config.ARGB_8888);
+            root.draw(new Canvas(bitmap));
+            return bitmap;
+        } finally {
+            // Last first: when two TextureViews share a parent, the first one saved the parent's real value.
+            for (int i = patches.size() - 1; i >= 0; i--) {
+                parents.get(i).setWillNotDraw(willNotDraw.get(i));
+                parents.get(i).getOverlay().remove(patches.get(i));
+                patches.get(i).getBitmap().recycle();
+            }
+        }
+    }
+
+    private static void findTextureViews(@NonNull final View view, @NonNull final List<TextureView> result) {
+        if (view.getVisibility() != VISIBLE) return;
+        if (view instanceof TextureView) {
+            if (((TextureView) view).isAvailable() && view.getParent() instanceof ViewGroup) result.add((TextureView) view);
+        } else if (view instanceof ViewGroup) {
+            final ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) findTextureViews(group.getChildAt(i), result);
+        }
+    }
+
+    @Nullable
+    private static Bitmap copyWindow(@NonNull final View root) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null;
+        final AtomicReference<Bitmap> result = new AtomicReference<>();
+        final CountDownLatch done = new CountDownLatch(1);
+        try {
+            PixelCopy.request(PixelCopy.Request.Builder.ofWindow(root).build(), Runnable::run, copy -> {
+                if (copy.getStatus() == PixelCopy.SUCCESS) result.set(copy.getBitmap());
+                done.countDown();
+            });
+            done.await(CAPTURE_SCREEN_PIXEL_COPY_TIMEOUT, TimeUnit.SECONDS);
+        } catch (final Throwable ex) {
+            Log.w(TAG, "Cannot copy a window above the activity", ex);
+        }
+        return result.get();
+    }
+
+    // Android has no public API for the app's windows, so we read WindowManagerGlobal.mViews, as
+    // Sentry's session replay does. If that fails, we get none.
+    @NonNull
+    private static List<View> windowsAbove(@NonNull final View decor) {
+        try {
+            final Class<?> globalClass = Class.forName("android.view.WindowManagerGlobal");
+            final Object global = globalClass.getMethod("getInstance").invoke(null);
+            final java.lang.reflect.Field field = globalClass.getDeclaredField("mViews");
+            field.setAccessible(true);
+            return selectWindowsAbove((List<?>) field.get(global), decor);
+        } catch (final Throwable ex) {
+            Log.w(TAG, "Cannot list the app's windows", ex);
+            return new ArrayList<>();
+        }
+    }
+
+    /** The visible window roots after the activity's, lowest first, as mViews lists them. */
+    @NonNull
+    static List<View> selectWindowsAbove(@NonNull final List<?> roots, @NonNull final View decor) {
+        final List<View> result = new ArrayList<>();
+        boolean above = false;
+        for (final Object view : roots) {
+            if (view == decor) {
+                above = true;
+            } else if (above && view instanceof View) {
+                final View root = (View) view;
+                if (root.isAttachedToWindow() && root.getWindowVisibility() == VISIBLE
+                        && root.getWidth() > 0 && root.getHeight() > 0) {
+                    result.add(root);
+                }
+            }
+        }
+        return result;
+    }
+    //endregion
 
     //region PixelCopy captureScreen path
     /**

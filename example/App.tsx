@@ -14,6 +14,7 @@ export type RootStackParamList = {
   BasicTest: undefined;
   MaskViewTest: undefined;
   FullScreen: undefined;
+  CaptureScreenWindows: undefined;
   Transparency: undefined;
   ScrollView: undefined;
   // Media tests
@@ -40,6 +41,7 @@ import HomeScreen from './src/screens/HomeScreen';
 import BasicTestScreen from './src/screens/BasicTestScreen';
 import MaskViewTestScreen from './src/screens/MaskViewTestScreen';
 import FullScreenTestScreen from './src/screens/FullScreenTestScreen';
+import CaptureScreenWindowsTestScreen from './src/screens/CaptureScreenWindowsTestScreen';
 import TransparencyTestScreen from './src/screens/TransparencyTestScreen';
 import VideoTestScreen from './src/screens/VideoTestScreen';
 import ImageTestScreen from './src/screens/ImageTestScreen';
@@ -99,6 +101,11 @@ function App(): React.JSX.Element {
           name="FullScreen"
           component={FullScreenTestScreen}
           options={{ title: '🖥️ Full Screen Capture' }}
+        />
+        <Stack.Screen
+          name="CaptureScreenWindows"
+          component={CaptureScreenWindowsTestScreen}
+          options={{ title: 'captureScreen over an alert or a modal' }}
         />
         <Stack.Screen
           name="Transparency"
