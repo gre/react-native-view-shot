@@ -106,10 +106,18 @@ typedef void (^RNViewShotScreenTestUIBlock)(id uiManager, NSDictionary<NSNumber 
 - (UIImage *)captureScreen
 {
   [self waitForScreenUpdate];
+  return [self captureScreenNowWithOptions:@{}];
+}
+
+// Captures without waiting first, so a change made just before the call is not on screen yet.
+- (UIImage *)captureScreenNowWithOptions:(NSDictionary *)extraOptions
+{
+  NSMutableDictionary *options = [@{ @"format" : @"png", @"quality" : @1, @"result" : @"base64" } mutableCopy];
+  [options addEntriesFromDictionary:extraOptions];
   XCTestExpectation *done = [self expectationWithDescription:@"capture settles"];
   __block NSString *base64 = nil;
   __block NSString *failure = nil;
-  [self.module captureScreen:@{ @"format" : @"png", @"quality" : @1, @"result" : @"base64" }
+  [self.module captureScreen:options
                      resolve:^(id result) {
                        base64 = result;
                        [done fulfill];
@@ -186,6 +194,31 @@ static NSArray<NSString *> *QuadrantColors(UIImage *image)
 
   UIImage *image = [self captureScreen];
   NSArray<NSString *> *expected = @[ @"blue", @"blue", @"green", @"red" ];
+  XCTAssertEqualObjects(QuadrantColors(image), expected);
+}
+
+- (void)testCaptureScreen_includesAChangeMadeJustBeforeTheCall
+{
+  [self waitForScreenUpdate];
+  self.appWindow.backgroundColor = UIColor.greenColor;
+  UIImage *image = [self captureScreenNowWithOptions:@{}];
+  // With afterScreenUpdates:NO the bottom half was still red.
+  NSArray<NSString *> *expected = @[ @"blue", @"blue", @"green", @"green" ];
+  XCTAssertEqualObjects(QuadrantColors(image), expected);
+}
+
+- (void)testCaptureScreen_useRenderInContextFillsMasks
+{
+  CGSize size = self.alertWindow.bounds.size;
+  UIView *mask = [[UIView alloc] initWithFrame:CGRectMake(0, size.height / 2, size.width / 2, size.height / 2)];
+  [mask setValue:@"rn-view-shot-mask:ff00ff00" forKey:@"nativeID"];
+  [self.alertWindow addSubview:mask];
+
+  [self waitForScreenUpdate];
+  UIImage *image = [self captureScreenNowWithOptions:@{ @"useRenderInContext" : @YES }];
+  // useRenderInContext draws only the key window, so the bottom right is empty. The mask in it
+  // must still be filled: it was left transparent when captureScreen skipped the mask pass.
+  NSArray<NSString *> *expected = @[ @"blue", @"blue", @"green", @"transparent" ];
   XCTAssertEqualObjects(QuadrantColors(image), expected);
 }
 
