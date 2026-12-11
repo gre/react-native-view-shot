@@ -15,6 +15,7 @@ import android.os.Handler;
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
 import androidx.annotation.StringDef;
+import androidx.annotation.VisibleForTesting;
 
 import android.os.Looper;
 import android.util.Base64;
@@ -1404,6 +1405,18 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
     private static void recycleBitmap(@NonNull final Bitmap bitmap) {
         synchronized (guardBitmaps) {
             weakBitmaps.add(bitmap);
+        }
+    }
+
+    /**
+     * Empty the reusable set. For tests that mock {@link Bitmap}: the set is
+     * static, so without this a mock recycled by one test can be handed to the
+     * next one, depending on when the GC clears it.
+     */
+    @VisibleForTesting(otherwise = VisibleForTesting.NONE)
+    static void clearBitmapPool() {
+        synchronized (guardBitmaps) {
+            weakBitmaps.clear();
         }
     }
 
