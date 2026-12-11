@@ -92,8 +92,7 @@ typedef void (^RNViewShotScreenTestUIBlock)(id uiManager, NSDictionary<NSNumber 
   [super tearDown];
 }
 
-// Lets the windows reach the screen: captureScreen draws the frame that is on
-// screen now.
+// Lets the new windows get a size and become visible before the capture.
 - (void)waitForScreenUpdate
 {
   XCTestExpectation *shown = [self expectationWithDescription:@"windows on screen"];
