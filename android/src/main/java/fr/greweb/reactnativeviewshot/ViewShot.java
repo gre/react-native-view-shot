@@ -831,7 +831,11 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
             final Set<View> maskedNodes = maskedNodesRef.get();
             final List<View> childrenList = getAllChildren(view, maskedNodes != null ? maskedNodes : Collections.<View>emptySet());
 
+            final View captureRoot = view.getRootView();
             for (final View child : childrenList) {
+                // A React Native Modal returns its dialog's views as its own children. They are in
+                // another window, which drawWindowsAbove draws, so they are not drawn here.
+                if (child.getRootView() != captureRoot) continue;
                 // skip any child that we don't know how to process
                 if (child instanceof TextureView) {
                     // skip all invisible to user child views
@@ -872,7 +876,8 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
 
             drawMasks(c, maskInfosRef.get());
 
-            // Below Android 8 captureScreen has no window copy and comes here, so add the windows here too.
+            // captureScreen comes here when it has no window copy (below Android 8, with
+            // handleGLSurfaceViewOnAndroid, or when the copy failed), so add the windows here too.
             if (tag == -1) drawWindowsAbove(originalBitmap, view);
 
             if (width != null && height != null && (width != w || height != h)) {
@@ -961,18 +966,14 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
                     final int[] origin = new int[2];
                     contentView.getLocationOnScreen(origin);
                     for (final View root : windowsAbove(contentView.getRootView())) {
-                        final int[] location = new int[2];
-                        root.getLocationOnScreen(location);
-                        final ViewGroup.LayoutParams params = root.getLayoutParams();
-                        final int flags = params instanceof WindowManager.LayoutParams ? ((WindowManager.LayoutParams) params).flags : 0;
-                        final float dimAmount = (flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
-                                ? ((WindowManager.LayoutParams) params).dimAmount : 0f;
-                        final boolean secure = (flags & WindowManager.LayoutParams.FLAG_SECURE) != 0;
-                        // Below Android 14, PixelCopy cannot copy a dialog, so it is drawn here.
-                        final Bitmap software = !secure && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ? drawInSoftware(root) : null;
-                        final List<MaskInfo> masks = new ArrayList<>();
-                        collectMaskViews(root, root, masks, new HashSet<View>());
-                        layers.add(new WindowLayer(root, location[0] - origin[0], location[1] - origin[1], dimAmount, secure, software, masks));
+                        if (cancelled.get()) return;
+                        // One window that cannot be drawn (a software draw throws on a hardware
+                        // bitmap) is left out. The other windows are still drawn.
+                        try {
+                            layers.add(readWindow(root, origin));
+                        } catch (final Throwable ex) {
+                            Log.w(TAG, "Cannot draw a window above the activity", ex);
+                        }
                     }
                 }
             }, new AtomicBoolean(false));
@@ -985,17 +986,18 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
         final Paint black = new Paint();
         black.setColor(Color.BLACK);
         for (final WindowLayer layer : layers) {
+            // Pixels first: a dim with no window above it would darken the capture for nothing.
+            final Bitmap pixels = layer.secure ? null : layer.software != null ? layer.software : copyWindow(layer.root);
+            if (!layer.secure && pixels == null) continue;
             if (layer.dimAmount > 0f) {
                 // The system draws this dim between two windows, so no window holds it.
                 canvas.drawColor(Color.argb(Math.round(layer.dimAmount * 255), 0, 0, 0));
             }
-            if (layer.secure) {
+            if (pixels == null) {
                 // A system screenshot shows a FLAG_SECURE window as black, so this does too.
                 canvas.drawRect(layer.left, layer.top, layer.left + layer.width, layer.top + layer.height, black);
                 continue;
             }
-            final Bitmap pixels = layer.software != null ? layer.software : copyWindow(layer.root);
-            if (pixels == null) continue;
             // A dialog surface is bigger than its view by the same margin on each side, for the shadow.
             canvas.drawBitmap(pixels,
                     layer.left - (pixels.getWidth() - layer.width) / 2f,
@@ -1007,6 +1009,22 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
             drawMasks(canvas, layer.masks);
             canvas.restoreToCount(count);
         }
+    }
+
+    @NonNull
+    private static WindowLayer readWindow(@NonNull final View root, @NonNull final int[] origin) {
+        final int[] location = new int[2];
+        root.getLocationOnScreen(location);
+        final ViewGroup.LayoutParams params = root.getLayoutParams();
+        final int flags = params instanceof WindowManager.LayoutParams ? ((WindowManager.LayoutParams) params).flags : 0;
+        final float dimAmount = (flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
+                ? ((WindowManager.LayoutParams) params).dimAmount : 0f;
+        final boolean secure = (flags & WindowManager.LayoutParams.FLAG_SECURE) != 0;
+        // Below Android 14, PixelCopy cannot copy a dialog, so it is drawn here.
+        final Bitmap software = !secure && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ? drawInSoftware(root) : null;
+        final List<MaskInfo> masks = new ArrayList<>();
+        collectMaskViews(root, root, masks, new HashSet<View>());
+        return new WindowLayer(root, location[0] - origin[0], location[1] - origin[1], dimAmount, secure, software, masks);
     }
 
     // In a software draw a TextureView stays empty (Skia, video and maps draw into one). So for this
@@ -1061,12 +1079,20 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null;
         final AtomicReference<Bitmap> result = new AtomicReference<>();
         final CountDownLatch done = new CountDownLatch(1);
+        final AtomicInteger status = new AtomicInteger(-1);
         try {
             PixelCopy.request(PixelCopy.Request.Builder.ofWindow(root).build(), Runnable::run, copy -> {
+                status.set(copy.getStatus());
                 if (copy.getStatus() == PixelCopy.SUCCESS) result.set(copy.getBitmap());
                 done.countDown();
             });
-            done.await(CAPTURE_SCREEN_PIXEL_COPY_TIMEOUT, TimeUnit.SECONDS);
+            if (!done.await(CAPTURE_SCREEN_PIXEL_COPY_TIMEOUT, TimeUnit.SECONDS)) {
+                Log.w(TAG, "Copy of a window above the activity timed out");
+            } else if (status.get() != PixelCopy.SUCCESS) {
+                Log.w(TAG, "Copy of a window above the activity failed (" + status.get() + ")");
+            }
+        } catch (final InterruptedException ex) {
+            Thread.currentThread().interrupt();
         } catch (final Throwable ex) {
             Log.w(TAG, "Cannot copy a window above the activity", ex);
         }
