@@ -617,8 +617,10 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
             final List<MaskInfo> screenMasks = new ArrayList<>();
             final Bitmap windowBitmap = tryPixelCopyCaptureScreen(view, screenMasks);
             if (windowBitmap != null) {
+                // Masks first, so a window above covers them as it covers the views under them.
+                drawMasks(new Canvas(windowBitmap), screenMasks);
                 drawWindowsAbove(windowBitmap, view);
-                return encodeWindowBitmap(windowBitmap, os, screenMasks);
+                return encodeWindowBitmap(windowBitmap, os);
             }
         }
         // All view-state reads and the bitmap allocation happen inside the
@@ -929,16 +931,20 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
         final int width;
         final int height;
         final float dimAmount;
+        final boolean secure;
         @Nullable final Bitmap software;
+        final List<MaskInfo> masks;
 
-        WindowLayer(View root, int left, int top, float dimAmount, @Nullable Bitmap software) {
+        WindowLayer(View root, int left, int top, float dimAmount, boolean secure, @Nullable Bitmap software, List<MaskInfo> masks) {
             this.root = root;
             this.left = left;
             this.top = top;
             this.width = root.getWidth();
             this.height = root.getHeight();
             this.dimAmount = dimAmount;
+            this.secure = secure;
             this.software = software;
+            this.masks = masks;
         }
     }
 
@@ -958,12 +964,15 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
                         final int[] location = new int[2];
                         root.getLocationOnScreen(location);
                         final ViewGroup.LayoutParams params = root.getLayoutParams();
-                        final float dimAmount = params instanceof WindowManager.LayoutParams
-                                && (((WindowManager.LayoutParams) params).flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
+                        final int flags = params instanceof WindowManager.LayoutParams ? ((WindowManager.LayoutParams) params).flags : 0;
+                        final float dimAmount = (flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
                                 ? ((WindowManager.LayoutParams) params).dimAmount : 0f;
+                        final boolean secure = (flags & WindowManager.LayoutParams.FLAG_SECURE) != 0;
                         // Below Android 14, PixelCopy cannot copy a dialog, so it is drawn here.
-                        final Bitmap software = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ? drawInSoftware(root) : null;
-                        layers.add(new WindowLayer(root, location[0] - origin[0], location[1] - origin[1], dimAmount, software));
+                        final Bitmap software = !secure && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ? drawInSoftware(root) : null;
+                        final List<MaskInfo> masks = new ArrayList<>();
+                        collectMaskViews(root, root, masks, new HashSet<View>());
+                        layers.add(new WindowLayer(root, location[0] - origin[0], location[1] - origin[1], dimAmount, secure, software, masks));
                     }
                 }
             }, new AtomicBoolean(false));
@@ -973,10 +982,17 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
         }
         final Canvas canvas = new Canvas(bitmap);
         final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        final Paint black = new Paint();
+        black.setColor(Color.BLACK);
         for (final WindowLayer layer : layers) {
             if (layer.dimAmount > 0f) {
                 // The system draws this dim between two windows, so no window holds it.
                 canvas.drawColor(Color.argb(Math.round(layer.dimAmount * 255), 0, 0, 0));
+            }
+            if (layer.secure) {
+                // A system screenshot shows a FLAG_SECURE window as black, so this does too.
+                canvas.drawRect(layer.left, layer.top, layer.left + layer.width, layer.top + layer.height, black);
+                continue;
             }
             final Bitmap pixels = layer.software != null ? layer.software : copyWindow(layer.root);
             if (pixels == null) continue;
@@ -986,6 +1002,10 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
                     layer.top - (pixels.getHeight() - layer.height) / 2f,
                     paint);
             pixels.recycle();
+            final int count = canvas.save();
+            canvas.translate(layer.left, layer.top);
+            drawMasks(canvas, layer.masks);
+            canvas.restoreToCount(count);
         }
     }
 
@@ -1254,14 +1274,10 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
      * this method recycles both the original and the scaled bitmap (when
      * created), the same pair the draw path's finally handles.
      */
-    private Point encodeWindowBitmap(@NonNull Bitmap bitmap, @NonNull final OutputStream os, @NonNull final List<MaskInfo> masks) {
+    private Point encodeWindowBitmap(@NonNull Bitmap bitmap, @NonNull final OutputStream os) {
         final Bitmap original = bitmap;
         final Point resolution = new Point(bitmap.getWidth(), bitmap.getHeight());
         try {
-            if (!masks.isEmpty()) {
-                final Canvas c = new Canvas(bitmap);
-                drawMasks(c, masks);
-            }
             if (width != null && height != null && (width != resolution.x || height != resolution.y)) {
                 bitmap = Bitmap.createScaledBitmap(bitmap, width, height, true);
                 resolution.x = bitmap.getWidth();
@@ -1494,7 +1510,10 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
         }
         final Object tag = v.getTag(com.facebook.react.R.id.view_tag_native_id);
         if (tag instanceof String && ((String) tag).startsWith(MASK_TAG_PREFIX)) {
-            if (v.getWidth() > 0 && v.getHeight() > 0) {
+            // A React Native Modal returns its dialog's views as its own children. A mask in the
+            // dialog gets its rect with the dialog (see drawWindowsAbove). It still goes in
+            // maskedViewNodes, so nothing under it is drawn here.
+            if (v.getWidth() > 0 && v.getHeight() > 0 && v.getRootView() == root.getRootView()) {
                 final int color = parseMaskColor((String) tag);
                 final Matrix matrix = computeRelativeTransform(v, root);
                 final RectF clipRect = computeAncestorClipRect(v, root);

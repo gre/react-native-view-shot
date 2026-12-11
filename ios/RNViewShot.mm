@@ -35,31 +35,6 @@ static UIWindow *RNViewShotScreenWindow(void)
   return nil;
 }
 
-// An alert is its own window, often the key window, so captureScreen draws every
-// visible window of the scene, lowest first. drawViewHierarchyInRect replaces the pixels under it
-// instead of blending, so each window gets its own image first.
-static BOOL RNViewShotDrawWindows(UIWindow *keyWindow, CGSize size)
-{
-  CGFloat sx = size.width / keyWindow.bounds.size.width;
-  CGFloat sy = size.height / keyWindow.bounds.size.height;
-  NSArray<UIWindow *> *windows = [keyWindow.windowScene.windows sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
-    return [@(a.windowLevel) compare:@(b.windowLevel)];
-  }];
-  BOOL success = NO;
-  for (UIWindow *window in windows) {
-    if (window.hidden || window.alpha <= 0) continue;
-    CGRect frame = CGRectMake(window.frame.origin.x * sx, window.frame.origin.y * sy, window.frame.size.width * sx, window.frame.size.height * sy);
-    __block BOOL drawn = NO;
-    UIImage *layer = [[[UIGraphicsImageRenderer alloc] initWithSize:frame.size] imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
-      // NO: draw the frame that is on screen now, without waiting for a new one.
-      drawn = [window drawViewHierarchyInRect:(CGRect){CGPointZero, frame.size} afterScreenUpdates:NO];
-    }];
-    [layer drawInRect:frame];
-    success = success || drawn;
-  }
-  return success;
-}
-
 static NSString *const kRNViewShotMaskPrefix = @"rn-view-shot-mask:";
 
 static NSString *RNViewShotGetNativeId(UIView *view)
@@ -126,6 +101,54 @@ static CGRect RNViewShotComputeAncestorClipRect(UIView *view, UIView *root)
     current = current.superview;
   }
   return clip;
+}
+
+// Fills the mask views inside `root`. `origin` is where root's top left is in the output, and
+// `sx`/`sy` scale root's points to output pixels.
+static void RNViewShotFillMasks(CGContextRef ctx, UIView *root, CGPoint origin, CGFloat sx, CGFloat sy)
+{
+  NSMutableArray<UIView *> *maskViews = [NSMutableArray array];
+  RNViewShotCollectMaskViews(root, maskViews);
+  for (UIView *mask in maskViews) {
+    CGRect maskRect = [mask convertRect:mask.bounds toView:root];
+    CGRect clipRect = RNViewShotComputeAncestorClipRect(mask, root);
+    CGRect finalRect = CGRectIntersection(maskRect, clipRect);
+    if (CGRectIsNull(finalRect) || CGRectIsEmpty(finalRect)) {
+      continue;
+    }
+    finalRect = CGRectMake(origin.x + finalRect.origin.x * sx, origin.y + finalRect.origin.y * sy, finalRect.size.width * sx, finalRect.size.height * sy);
+    CGContextSaveGState(ctx);
+    CGContextSetFillColorWithColor(ctx, RNViewShotParseMaskColor(RNViewShotGetNativeId(mask)).CGColor);
+    CGContextFillRect(ctx, finalRect);
+    CGContextRestoreGState(ctx);
+  }
+}
+
+// An alert is its own window, often the key window, so captureScreen draws every visible window
+// of the scene, lowest first. drawViewHierarchyInRect replaces the pixels under it instead of
+// blending, so each window gets its own image first. Each window's masks go on right after it,
+// so a window above covers the masks of the windows below, as it covers their views.
+static BOOL RNViewShotDrawWindows(CGContextRef ctx, UIWindow *keyWindow, CGSize size)
+{
+  CGFloat sx = size.width / keyWindow.bounds.size.width;
+  CGFloat sy = size.height / keyWindow.bounds.size.height;
+  NSArray<UIWindow *> *windows = [keyWindow.windowScene.windows sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
+    return [@(a.windowLevel) compare:@(b.windowLevel)];
+  }];
+  BOOL success = NO;
+  for (UIWindow *window in windows) {
+    if (window.hidden || window.alpha <= 0) continue;
+    CGRect frame = CGRectMake(window.frame.origin.x * sx, window.frame.origin.y * sy, window.frame.size.width * sx, window.frame.size.height * sy);
+    __block BOOL drawn = NO;
+    UIImage *layer = [[[UIGraphicsImageRenderer alloc] initWithSize:frame.size] imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+      // NO: draw the frame that is on screen now, without waiting for a new one.
+      drawn = [window drawViewHierarchyInRect:(CGRect){CGPointZero, frame.size} afterScreenUpdates:NO];
+    }];
+    [layer drawInRect:frame];
+    if (drawn) RNViewShotFillMasks(ctx, window, frame.origin, sx, sy);
+    success = success || drawn;
+  }
+  return success;
 }
 
 @implementation RNViewShot
@@ -304,38 +327,19 @@ RCT_EXPORT_METHOD(captureRef:(nonnull NSNumber *)target
         success = YES;
       }
       else if ([target intValue] == -1) {
-        success = RNViewShotDrawWindows((UIWindow *)rendered, size);
+        success = RNViewShotDrawWindows(rendererContext.CGContext, (UIWindow *)rendered, size);
       }
       else {
         // this doesn't work for large views and reports incorrect success even though the image is blank
         success = [rendered drawViewHierarchyInRect:(CGRect){CGPointZero, size} afterScreenUpdates:YES];
       }
 
-      if (success) {
-        NSMutableArray<UIView *> *maskViews = [NSMutableArray array];
-        RNViewShotCollectMaskViews(rendered, maskViews);
-        if (maskViews.count > 0) {
-          CGContextRef ctx = rendererContext.CGContext;
-          BOOL needsScale = !renderInContext && !CGSizeEqualToSize(size, naturalSize) && naturalSize.width > 0 && naturalSize.height > 0;
-          CGFloat sx = needsScale ? size.width / naturalSize.width : 1.0;
-          CGFloat sy = needsScale ? size.height / naturalSize.height : 1.0;
-
-          for (UIView *mask in maskViews) {
-            CGRect maskRect = [mask convertRect:mask.bounds toView:rendered];
-            CGRect clipRect = RNViewShotComputeAncestorClipRect(mask, rendered);
-            CGRect finalRect = CGRectIntersection(maskRect, clipRect);
-            if (CGRectIsNull(finalRect) || CGRectIsEmpty(finalRect)) {
-              continue;
-            }
-            if (needsScale) {
-              finalRect = CGRectMake(finalRect.origin.x * sx, finalRect.origin.y * sy, finalRect.size.width * sx, finalRect.size.height * sy);
-            }
-            CGContextSaveGState(ctx);
-            CGContextSetFillColorWithColor(ctx, RNViewShotParseMaskColor(RNViewShotGetNativeId(mask)).CGColor);
-            CGContextFillRect(ctx, finalRect);
-            CGContextRestoreGState(ctx);
-          }
-        }
+      // captureScreen already filled each window's masks.
+      if (success && [target intValue] != -1) {
+        BOOL needsScale = !renderInContext && !CGSizeEqualToSize(size, naturalSize) && naturalSize.width > 0 && naturalSize.height > 0;
+        CGFloat sx = needsScale ? size.width / naturalSize.width : 1.0;
+        CGFloat sy = needsScale ? size.height / naturalSize.height : 1.0;
+        RNViewShotFillMasks(rendererContext.CGContext, rendered, CGPointZero, sx, sy);
       }
     }];
 

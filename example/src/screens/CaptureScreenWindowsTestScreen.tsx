@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Canvas, Circle } from '@shopify/react-native-skia';
-import { captureScreen } from 'react-native-view-shot';
+import { captureScreen, MaskView } from 'react-native-view-shot';
 import { PreviewContainer } from '../components/shared/PreviewContainer';
 
 // Time for the alert or modal to finish its open animation before the capture.
@@ -47,8 +47,12 @@ const CaptureScreenWindowsTestScreen: React.FC = () => {
         <Text style={styles.title}>captureScreen over an alert or a modal</Text>
         <Text style={styles.body}>
           Each button opens an alert or a modal, then calls captureScreen 1 s
-          later. The capture should show what is on screen at that time.
+          later. The capture should show what is on screen at that time, with
+          each MaskView filled.
         </Text>
+        <MaskView maskColor="#8E44AD" style={styles.secret}>
+          <Text>Secret on the screen</Text>
+        </MaskView>
         {(
           [
             ['alert', 'Alert.alert'],
@@ -86,6 +90,9 @@ const CaptureScreenWindowsTestScreen: React.FC = () => {
             <Text style={styles.body}>
               captureScreen should show this card.
             </Text>
+            <MaskView maskColor="#8E44AD" style={styles.secret}>
+              <Text>Secret in the modal</Text>
+            </MaskView>
             {modal === 'modal-skia' && (
               <Canvas style={styles.canvas}>
                 <Circle cx={60} cy={60} r={50} color="#E67E22" />
@@ -126,6 +133,7 @@ const styles = StyleSheet.create({
   },
   cardTitle: { fontSize: 18, fontWeight: '700', marginBottom: 8 },
   canvas: { width: 120, height: 120 },
+  secret: { padding: 8, marginBottom: 16 },
 });
 
 export default CaptureScreenWindowsTestScreen;
