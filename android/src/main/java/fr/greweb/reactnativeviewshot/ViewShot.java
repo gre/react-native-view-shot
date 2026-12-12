@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -26,6 +27,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.Window;
+import android.view.WindowManager;
 import android.widget.ScrollView;
 
 import com.facebook.react.bridge.Promise;
@@ -615,7 +617,10 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
             final List<MaskInfo> screenMasks = new ArrayList<>();
             final Bitmap windowBitmap = tryPixelCopyCaptureScreen(view, screenMasks);
             if (windowBitmap != null) {
-                return encodeWindowBitmap(windowBitmap, os, screenMasks);
+                // Masks first, so a window above covers them as it covers the views under them.
+                drawMasks(new Canvas(windowBitmap), screenMasks);
+                drawWindowsAbove(windowBitmap, view);
+                return encodeWindowBitmap(windowBitmap, os);
             }
         }
         // All view-state reads and the bitmap allocation happen inside the
@@ -826,7 +831,11 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
             final Set<View> maskedNodes = maskedNodesRef.get();
             final List<View> childrenList = getAllChildren(view, maskedNodes != null ? maskedNodes : Collections.<View>emptySet());
 
+            final View captureRoot = view.getRootView();
             for (final View child : childrenList) {
+                // A React Native Modal returns its dialog's views as its own children. They are in
+                // another window, which drawWindowsAbove draws, so they are not drawn here.
+                if (child.getRootView() != captureRoot) continue;
                 // skip any child that we don't know how to process
                 if (child instanceof TextureView) {
                     // skip all invisible to user child views
@@ -866,6 +875,10 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
             }
 
             drawMasks(c, maskInfosRef.get());
+
+            // captureScreen comes here when it has no window copy (below Android 8, with
+            // handleGLSurfaceViewOnAndroid, or when the copy failed), so add the windows here too.
+            if (tag == -1) drawWindowsAbove(originalBitmap, view);
 
             if (width != null && height != null && (width != w || height != h)) {
                 final Bitmap scaledBitmap = Bitmap.createScaledBitmap(bitmap, width, height, true);
@@ -913,6 +926,214 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
             }
         }
     }
+
+    //region Windows above the activity (alerts, dialogs, Modal)
+    /** A window above the activity, read on the UI thread. */
+    private static final class WindowLayer {
+        final View root;
+        final int left;
+        final int top;
+        final int width;
+        final int height;
+        final float dimAmount;
+        final boolean secure;
+        @Nullable final Bitmap software;
+        final List<MaskInfo> masks;
+
+        WindowLayer(View root, int left, int top, float dimAmount, boolean secure, @Nullable Bitmap software, List<MaskInfo> masks) {
+            this.root = root;
+            this.left = left;
+            this.top = top;
+            this.width = root.getWidth();
+            this.height = root.getHeight();
+            this.dimAmount = dimAmount;
+            this.secure = secure;
+            this.software = software;
+            this.masks = masks;
+        }
+    }
+
+    /**
+     * Alerts and dialogs (a React Native Modal too) open their own window, and the copy above
+     * holds only the activity's window. So each window above it is drawn on top, lowest first.
+     */
+    private void drawWindowsAbove(@NonNull final Bitmap bitmap, @NonNull final View contentView) {
+        final List<WindowLayer> layers = new ArrayList<>();
+        try {
+            runOnUiThreadBlocking(new CancellableUiTask() {
+                @Override
+                public void run(@NonNull AtomicBoolean cancelled) {
+                    final int[] origin = new int[2];
+                    contentView.getLocationOnScreen(origin);
+                    for (final View root : windowsAbove(contentView.getRootView())) {
+                        if (cancelled.get()) return;
+                        // One window that cannot be drawn (a software draw throws on a hardware
+                        // bitmap) is left out. The other windows are still drawn.
+                        try {
+                            layers.add(readWindow(root, origin));
+                        } catch (final Throwable ex) {
+                            Log.w(TAG, "Cannot draw a window above the activity", ex);
+                        }
+                    }
+                }
+            }, new AtomicBoolean(false));
+        } catch (final Throwable ex) {
+            Log.w(TAG, "Cannot read the windows above the activity", ex);
+            return;
+        }
+        final Canvas canvas = new Canvas(bitmap);
+        final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        final Paint black = new Paint();
+        black.setColor(Color.BLACK);
+        for (final WindowLayer layer : layers) {
+            // Pixels first: a dim with no window above it would darken the capture for nothing.
+            final Bitmap pixels = layer.secure ? null : layer.software != null ? layer.software : copyWindow(layer.root);
+            if (!layer.secure && pixels == null) continue;
+            if (layer.dimAmount > 0f) {
+                // The system draws this dim between two windows, so no window holds it.
+                canvas.drawColor(Color.argb(Math.round(layer.dimAmount * 255), 0, 0, 0));
+            }
+            if (pixels == null) {
+                // A system screenshot shows a FLAG_SECURE window as black, so this does too.
+                canvas.drawRect(layer.left, layer.top, layer.left + layer.width, layer.top + layer.height, black);
+                continue;
+            }
+            // A dialog surface is bigger than its view by the same margin on each side, for the shadow.
+            canvas.drawBitmap(pixels,
+                    layer.left - (pixels.getWidth() - layer.width) / 2f,
+                    layer.top - (pixels.getHeight() - layer.height) / 2f,
+                    paint);
+            pixels.recycle();
+            final int count = canvas.save();
+            canvas.translate(layer.left, layer.top);
+            drawMasks(canvas, layer.masks);
+            canvas.restoreToCount(count);
+        }
+    }
+
+    @NonNull
+    private static WindowLayer readWindow(@NonNull final View root, @NonNull final int[] origin) {
+        final int[] location = new int[2];
+        root.getLocationOnScreen(location);
+        final ViewGroup.LayoutParams params = root.getLayoutParams();
+        final int flags = params instanceof WindowManager.LayoutParams ? ((WindowManager.LayoutParams) params).flags : 0;
+        final float dimAmount = (flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
+                ? ((WindowManager.LayoutParams) params).dimAmount : 0f;
+        final boolean secure = (flags & WindowManager.LayoutParams.FLAG_SECURE) != 0;
+        // Below Android 14, PixelCopy cannot copy a dialog, so it is drawn here.
+        final Bitmap software = !secure && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ? drawInSoftware(root) : null;
+        final List<MaskInfo> masks = new ArrayList<>();
+        collectMaskViews(root, root, masks, new HashSet<View>());
+        return new WindowLayer(root, location[0] - origin[0], location[1] - origin[1], dimAmount, secure, software, masks);
+    }
+
+    // In a software draw a TextureView stays empty (Skia, video and maps draw into one). So for this
+    // one draw, its pixels go into its parent's overlay. A parent draws its overlay right after its
+    // children, so this is correct when the TextureView is the top child, as in a Skia canvas.
+    @NonNull
+    static Bitmap drawInSoftware(@NonNull final View root) {
+        final List<TextureView> textures = new ArrayList<>();
+        findTextureViews(root, textures);
+        final List<ViewGroup> parents = new ArrayList<>();
+        final List<BitmapDrawable> patches = new ArrayList<>();
+        final List<Boolean> willNotDraw = new ArrayList<>();
+        try {
+            for (final TextureView texture : textures) {
+                final ViewGroup parent = (ViewGroup) texture.getParent();
+                final Bitmap pixels = texture.getBitmap();
+                if (pixels == null) continue;
+                final BitmapDrawable patch = new BitmapDrawable(texture.getResources(), pixels);
+                patch.setBounds(texture.getLeft(), texture.getTop(), texture.getRight(), texture.getBottom());
+                parent.getOverlay().add(patch);
+                parents.add(parent);
+                patches.add(patch);
+                willNotDraw.add(parent.willNotDraw());
+                // A software draw skips draw(), where the overlay is drawn, on a view with nothing of its own to draw.
+                parent.setWillNotDraw(false);
+            }
+            final Bitmap bitmap = Bitmap.createBitmap(root.getWidth(), root.getHeight(), Bitmap.Config.ARGB_8888);
+            root.draw(new Canvas(bitmap));
+            return bitmap;
+        } finally {
+            // Last first: when two TextureViews share a parent, the first one saved the parent's real value.
+            for (int i = patches.size() - 1; i >= 0; i--) {
+                parents.get(i).setWillNotDraw(willNotDraw.get(i));
+                parents.get(i).getOverlay().remove(patches.get(i));
+                patches.get(i).getBitmap().recycle();
+            }
+        }
+    }
+
+    private static void findTextureViews(@NonNull final View view, @NonNull final List<TextureView> result) {
+        if (view.getVisibility() != VISIBLE) return;
+        if (view instanceof TextureView) {
+            if (((TextureView) view).isAvailable() && view.getParent() instanceof ViewGroup) result.add((TextureView) view);
+        } else if (view instanceof ViewGroup) {
+            final ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) findTextureViews(group.getChildAt(i), result);
+        }
+    }
+
+    @Nullable
+    private static Bitmap copyWindow(@NonNull final View root) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null;
+        final AtomicReference<Bitmap> result = new AtomicReference<>();
+        final CountDownLatch done = new CountDownLatch(1);
+        final AtomicInteger status = new AtomicInteger(-1);
+        try {
+            PixelCopy.request(PixelCopy.Request.Builder.ofWindow(root).build(), Runnable::run, copy -> {
+                status.set(copy.getStatus());
+                if (copy.getStatus() == PixelCopy.SUCCESS) result.set(copy.getBitmap());
+                done.countDown();
+            });
+            if (!done.await(CAPTURE_SCREEN_PIXEL_COPY_TIMEOUT, TimeUnit.SECONDS)) {
+                Log.w(TAG, "Copy of a window above the activity timed out");
+            } else if (status.get() != PixelCopy.SUCCESS) {
+                Log.w(TAG, "Copy of a window above the activity failed (" + status.get() + ")");
+            }
+        } catch (final InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } catch (final Throwable ex) {
+            Log.w(TAG, "Cannot copy a window above the activity", ex);
+        }
+        return result.get();
+    }
+
+    // Android has no public API for the app's windows, so we read WindowManagerGlobal.mViews, as
+    // Sentry's session replay does. If that fails, we get none.
+    @NonNull
+    private static List<View> windowsAbove(@NonNull final View decor) {
+        try {
+            final Class<?> globalClass = Class.forName("android.view.WindowManagerGlobal");
+            final Object global = globalClass.getMethod("getInstance").invoke(null);
+            final java.lang.reflect.Field field = globalClass.getDeclaredField("mViews");
+            field.setAccessible(true);
+            return selectWindowsAbove((List<?>) field.get(global), decor);
+        } catch (final Throwable ex) {
+            Log.w(TAG, "Cannot list the app's windows", ex);
+            return new ArrayList<>();
+        }
+    }
+
+    /** The visible window roots after the activity's, lowest first, as mViews lists them. */
+    @NonNull
+    static List<View> selectWindowsAbove(@NonNull final List<?> roots, @NonNull final View decor) {
+        final List<View> result = new ArrayList<>();
+        boolean above = false;
+        for (final Object view : roots) {
+            if (view == decor) {
+                above = true;
+            } else if (above && view instanceof View) {
+                final View root = (View) view;
+                if (root.isAttachedToWindow() && root.getWindowVisibility() == VISIBLE
+                        && root.getWidth() > 0 && root.getHeight() > 0) {
+                    result.add(root);
+                }
+            }
+        }
+        return result;
+    }
+    //endregion
 
     //region PixelCopy captureScreen path
     /**
@@ -1079,14 +1300,10 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
      * this method recycles both the original and the scaled bitmap (when
      * created), the same pair the draw path's finally handles.
      */
-    private Point encodeWindowBitmap(@NonNull Bitmap bitmap, @NonNull final OutputStream os, @NonNull final List<MaskInfo> masks) {
+    private Point encodeWindowBitmap(@NonNull Bitmap bitmap, @NonNull final OutputStream os) {
         final Bitmap original = bitmap;
         final Point resolution = new Point(bitmap.getWidth(), bitmap.getHeight());
         try {
-            if (!masks.isEmpty()) {
-                final Canvas c = new Canvas(bitmap);
-                drawMasks(c, masks);
-            }
             if (width != null && height != null && (width != resolution.x || height != resolution.y)) {
                 bitmap = Bitmap.createScaledBitmap(bitmap, width, height, true);
                 resolution.x = bitmap.getWidth();
@@ -1319,7 +1536,10 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
         }
         final Object tag = v.getTag(com.facebook.react.R.id.view_tag_native_id);
         if (tag instanceof String && ((String) tag).startsWith(MASK_TAG_PREFIX)) {
-            if (v.getWidth() > 0 && v.getHeight() > 0) {
+            // A React Native Modal returns its dialog's views as its own children. A mask in the
+            // dialog gets its rect with the dialog (see drawWindowsAbove). It still goes in
+            // maskedViewNodes, so nothing under it is drawn here.
+            if (v.getWidth() > 0 && v.getHeight() > 0 && v.getRootView() == root.getRootView()) {
                 final int color = parseMaskColor((String) tag);
                 final Matrix matrix = computeRelativeTransform(v, root);
                 final RectF clipRect = computeAncestorClipRect(v, root);
