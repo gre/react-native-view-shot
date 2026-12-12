@@ -39,7 +39,7 @@ static NSString *const kRNViewShotMaskPrefix = @"rn-view-shot-mask:";
 
 static NSString *RNViewShotGetNativeId(UIView *view)
 {
-  if ([view respondsToSelector:@selector(nativeId)]) {
+  if ([view respondsToSelector:NSSelectorFromString(@"nativeId")]) {
     id val = [view valueForKey:@"nativeId"];
     if ([val isKindOfClass:[NSString class]]) {
       return (NSString *)val;

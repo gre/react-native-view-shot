@@ -16,11 +16,10 @@ import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactMethod;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.UIManager;
+import com.facebook.react.bridge.UIManagerListener;
 import com.facebook.react.common.annotations.UnstableReactNativeAPI;
-import com.facebook.react.fabric.FabricUIManager;
 import com.facebook.react.uimanager.UIManagerHelper;
 import com.facebook.react.uimanager.UIManagerModule;
-import com.facebook.react.uimanager.common.UIManagerType;
 
 import java.io.File;
 import java.io.FilenameFilter;
@@ -61,7 +60,6 @@ public class RNViewShotModule extends NativeRNViewShotSpec {
     }
 
     @ReactMethod
-    @OptIn(markerClass = UnstableReactNativeAPI.class)
     public void captureRef(Double tagFromJs, ReadableMap options, Promise promise) {
         int tag = tagFromJs == null ? -1 : tagFromJs.intValue();
         final ReactApplicationContext context = getReactApplicationContext();
@@ -91,7 +89,7 @@ public class RNViewShotModule extends NativeRNViewShotSpec {
             }
 
             final Activity activity = context.getCurrentActivity();
-            ViewShot uiBlock = new ViewShot(
+            ViewShot viewShot = new ViewShot(
                     tag, extension, imageFormat, quality,
                     scaleWidth, scaleHeight, outputFile, resultStreamFormat,
                     snapshotContentContainer, reactContext, activity, handleGLSurfaceView, promise, executor
@@ -102,10 +100,9 @@ public class RNViewShotModule extends NativeRNViewShotSpec {
                 if (uiManager == null) {
                     throw new Exception("Doesn't find valid ui manager");
                 }
-                ((FabricUIManager)uiManager).addUIBlock(uiBlock);
+                runAfterNextMount(uiManager, viewShot);
             } else {
-                final UIManagerModule uiManager = this.reactContext.getNativeModule(UIManagerModule.class);
-                uiManager.addUIBlock(uiBlock);
+                runInLegacyUIBlock(viewShot);
             }
         } catch (final Throwable ex) {
             if (outputFile != null) {
@@ -114,6 +111,42 @@ public class RNViewShotModule extends NativeRNViewShotSpec {
             Log.e(NAME, "Failed to snapshot view tag " + tag, ex);
             promise.reject(ViewShot.ERROR_UNABLE_TO_SNAPSHOT, "Failed to snapshot view tag " + tag);
         }
+    }
+
+    // Same point the deprecated addUIBlock interop ran at: after the next frame's mount.
+    @OptIn(markerClass = UnstableReactNativeAPI.class)
+    static void runAfterNextMount(final UIManager uiManager, final ViewShot viewShot) {
+        uiManager.addUIManagerEventListener(new UIManagerListener() {
+            private boolean done;
+
+            @Override
+            public void didDispatchMountItems(@NonNull UIManager manager) {
+                if (done) return;
+                done = true;
+                manager.removeUIManagerEventListener(this);
+                viewShot.execute(manager::resolveView);
+            }
+
+            @Override
+            public void willDispatchViewUpdates(@NonNull UIManager manager) {}
+
+            @Override
+            public void willMountItems(@NonNull UIManager manager) {}
+
+            @Override
+            public void didMountItems(@NonNull UIManager manager) {}
+
+            @Override
+            public void didScheduleMountItems(@NonNull UIManager manager) {}
+        });
+    }
+
+    // Old architecture only: drop once the react-native floor is >= 0.82.
+    @SuppressWarnings("deprecation")
+    private void runInLegacyUIBlock(final ViewShot viewShot) {
+        final UIManagerModule uiManager = this.reactContext.getNativeModule(UIManagerModule.class);
+        uiManager.addUIBlock(nativeViewHierarchyManager ->
+                viewShot.execute(nativeViewHierarchyManager::resolveView));
     }
 
     @ReactMethod

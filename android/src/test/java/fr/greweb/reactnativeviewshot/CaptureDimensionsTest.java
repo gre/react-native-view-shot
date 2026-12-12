@@ -24,7 +24,6 @@ import android.widget.ScrollView;
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReadableMap;
-import com.facebook.react.uimanager.NativeViewHierarchyManager;
 
 import org.junit.After;
 import org.junit.Before;
@@ -156,13 +155,11 @@ public class CaptureDimensionsTest {
      */
     private static Size capture(View view, Integer width, Integer height, boolean snapshotContentContainer) {
         final Promise promise = mock(Promise.class);
-        final NativeViewHierarchyManager nvhm = mock(NativeViewHierarchyManager.class);
-        when(nvhm.resolveView(7)).thenReturn(view);
         final ViewShot shot = new ViewShot(
             7, "png", ViewShot.Formats.PNG, 1.0, width, height, null,
             ViewShot.Results.BASE_64, snapshotContentContainer,
             mock(ReactApplicationContext.class), null, false, promise, Runnable::run);
-        shot.execute(nvhm);
+        shot.execute(tag -> tag == 7 ? view : null);
         verify(promise, never()).reject(anyString(), anyString());
         verify(promise, never()).reject(anyString(), anyString(), any(Throwable.class));
         verify(promise).resolve(any());
