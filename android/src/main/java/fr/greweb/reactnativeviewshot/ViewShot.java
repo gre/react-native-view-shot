@@ -30,11 +30,7 @@ import android.widget.ScrollView;
 
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
-import com.facebook.react.common.annotations.UnstableReactNativeAPI;
-import com.facebook.react.fabric.interop.UIBlockViewResolver;
-import com.facebook.react.uimanager.NativeViewHierarchyManager;
 import com.facebook.react.uimanager.ReactOverflowView;
-import com.facebook.react.uimanager.UIBlock;
 import com.facebook.react.uimanager.ViewProps;
 
 import java.io.ByteArrayOutputStream;
@@ -68,8 +64,7 @@ import static android.view.View.VISIBLE;
 /**
  * Snapshot utility class allow to screenshot a view.
  */
-@UnstableReactNativeAPI
-public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBlock {
+public class ViewShot {
     //region Constants
     /**
      * Tag fort Class logs.
@@ -233,29 +228,19 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
     }
     //endregion
 
-    //region Overrides
-    @Override
-    public void execute(final NativeViewHierarchyManager nativeViewHierarchyManager) {
-        executeImpl(nativeViewHierarchyManager, null);
+    public interface ViewResolver {
+        @Nullable View resolveView(int reactTag);
     }
-
-    @Override
-    public void execute(@NonNull UIBlockViewResolver uiBlockViewResolver) {
-        executeImpl(null, uiBlockViewResolver);
-    }
-    //endregion
 
     //region Implementation
-    private void executeImpl(final NativeViewHierarchyManager nativeViewHierarchyManager, final UIBlockViewResolver uiBlockViewResolver) {
+    public void execute(@NonNull final ViewResolver viewResolver) {
         final View view;
 
         try {
             if (tag == -1) {
                 view = currentActivity.getWindow().getDecorView().findViewById(android.R.id.content);
-            } else if (uiBlockViewResolver != null) {
-                view = uiBlockViewResolver.resolveView(tag);
             } else {
-                view = nativeViewHierarchyManager.resolveView(tag);
+                view = viewResolver.resolveView(tag);
             }
         } catch (final Throwable ex) {
             // currentActivity / getWindow() may be null when the app is
