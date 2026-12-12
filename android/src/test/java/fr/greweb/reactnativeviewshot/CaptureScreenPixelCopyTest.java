@@ -81,6 +81,8 @@ public class CaptureScreenPixelCopyTest {
 
     @Before
     public void setUp() {
+        // Mocked bitmaps recycled by other test classes must not be reused here.
+        ViewShot.clearBitmapPool();
         encoded.clear();
         deliverCopyResult.set(true);
         copyResultToDeliver = PixelCopy.SUCCESS;
@@ -134,6 +136,7 @@ public class CaptureScreenPixelCopyTest {
 
     @After
     public void tearDown() {
+        ViewShot.clearBitmapPool();
         pixelCopyStatics.close();
         bitmapStatics.close();
         handlers.close();
