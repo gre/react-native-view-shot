@@ -29,7 +29,6 @@ import android.view.Window;
 
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
-import com.facebook.react.uimanager.NativeViewHierarchyManager;
 
 import org.junit.After;
 import org.junit.Before;
@@ -188,7 +187,7 @@ public class CaptureScreenPixelCopyTest {
                 return true;
             }
         };
-        shot.execute(mock(NativeViewHierarchyManager.class));
+        shot.execute(tag -> null);
     }
 
     private static void assertResolved(Promise promise) {
@@ -257,14 +256,12 @@ public class CaptureScreenPixelCopyTest {
         // a partially covered view would capture the occluding content.
         final View view = contentViewPx();
         final Promise promise = mock(Promise.class);
-        final NativeViewHierarchyManager nvhm = mock(NativeViewHierarchyManager.class);
-        when(nvhm.resolveView(7)).thenReturn(view);
         final ViewShot shot = new ViewShot(
             7, "png", ViewShot.Formats.PNG, 1.0, null, null, null,
             ViewShot.Results.BASE_64, false,
             mock(ReactApplicationContext.class), activityShowing(mock(View.class)),
             false, promise, Runnable::run);
-        shot.execute(nvhm);
+        shot.execute(tag -> tag == 7 ? view : null);
 
         assertResolved(promise);
         pixelCopyStatics.verify(() -> PixelCopy.request(
