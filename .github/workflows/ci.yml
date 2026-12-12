@@ -192,6 +192,8 @@ jobs:
       - name: Fetch Robolectric android-all jar
         id: robolectric-fetch
         if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        # Not fatal, even on timeout: Robolectric still tries the download.
+        continue-on-error: true
         timeout-minutes: 15
         run: |
           name="android-all-instrumented-$ROBOLECTRIC_ANDROID_ALL"
@@ -201,15 +203,20 @@ jobs:
           for base in https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
             url="$base/org/robolectric/android-all-instrumented/$ROBOLECTRIC_ANDROID_ALL/$name"
             # --max-time bounds a stalled transfer, which --retry alone does not.
-            opts=(-fsSL --retry 3 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 300)
-            if curl "${opts[@]}" -o "$name.jar.sha512" "$url.jar.sha512" \
-              && curl "${opts[@]}" -o "$name.jar" "$url.jar" \
-              && echo "$(tr -d '[:space:]' < "$name.jar.sha512")  $name.jar" | sha512sum -c -; then
+            # Worst case per mirror: 3 x 20 s (checksum) + 3 x 100 s (jar) + 4 x
+            # 10 s retry delays = 400 s, so both mirrors fit in the timeout.
+            opts=(-fsSL --retry 2 --retry-all-errors --retry-delay 10 --connect-timeout 20)
+            # Download to .part and move it into place only once verified:
+            # Robolectric reuses any jar found in ~/.m2, even a truncated one.
+            if curl "${opts[@]}" --max-time 20 -o "$name.jar.sha512" "$url.jar.sha512" \
+              && curl "${opts[@]}" --max-time 100 -o "$name.jar.part" "$url.jar" \
+              && echo "$(tr -d '[:space:]' < "$name.jar.sha512")  $name.jar.part" | sha512sum -c - \
+              && mv "$name.jar.part" "$name.jar"; then
               echo "fetched=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "::warning::Could not fetch $name from $base"
-            rm -f "$name.jar" "$name.jar.sha512"
+            rm -f "$name.jar.part" "$name.jar.sha512"
           done
           # Not fatal: Robolectric still tries to download it during the tests.
           echo "::warning::Robolectric android-all jar not prefetched"
