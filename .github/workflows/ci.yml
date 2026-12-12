@@ -237,7 +237,7 @@ jobs:
             --no-daemon --stacktrace -PnewArchEnabled=false
 
       - name: Check the prefetched Robolectric jar is the one used
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           for d in "$HOME"/.m2/repository/org/robolectric/android-all-instrumented/*/; do
             [ -d "$d" ] || continue
