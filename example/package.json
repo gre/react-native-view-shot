@@ -32,7 +32,7 @@
     "react-native-svg": "^15.16.2",
     "react-native-video": "^6.20.0",
     "react-native-view-shot": "file:..",
-    "react-native-webview": "^13.17.0",
+    "react-native-webview": "^14.0.1",
     "react-native-worklets": "^0.14.1"
   },
   "devDependencies": {
