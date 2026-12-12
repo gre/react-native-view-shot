@@ -123,4 +123,4 @@ Releases are managed by [changesets](https://github.com/changesets/changesets). 
 - **Web platform**: Metro resolves `*.web.ts` files automatically; no explicit config needed.
 - **`collapsable={false}`** is set automatically by the `ViewShot` component to prevent Android from collapsing the view before capture.
 - **First layout wait**: `ViewShot` delays capture until the first `onLayout` event fires, avoiding zero-size captures.
-- **Android E2E**: RN >= 0.82 (the example uses 0.88) no longer supports opting out of the new architecture; `example/android/gradle.properties` sets `newArchEnabled=true`, which the library's `android/build.gradle` reads to apply codegen. Android Detox is disabled in CI; iOS is the primary E2E target.
+- **Android E2E**: RN >= 0.82 (the example uses 0.89) no longer supports opting out of the new architecture; `example/android/gradle.properties` sets `newArchEnabled=true`, which the library's `android/build.gradle` reads to apply codegen. Android Detox is disabled in CI; iOS is the primary E2E target.
