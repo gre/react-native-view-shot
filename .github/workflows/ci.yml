@@ -118,6 +118,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: [lint-and-type-check, changes]
     if: needs.changes.outputs.android == 'true'
+    env:
+      # The android-all jar Robolectric uses for the tests' @Config(sdk = 34).
+      ROBOLECTRIC_ANDROID_ALL: 14-robolectric-10818077-i7
 
     steps:
       - name: Checkout code
@@ -172,6 +175,52 @@ jobs:
         working-directory: example
         run: npm ci --legacy-peer-deps
 
+      # Robolectric tests (@Config(sdk = 34)) download this ~150 MB jar from
+      # Maven Central at test time, into ~/.m2 (not in the Gradle cache), and
+      # fail on any network error there. Robolectric skips the download when
+      # the jar is already in ~/.m2, so fetch it here with retries, a mirror
+      # and a checksum check, and cache it. ROBOLECTRIC_ANDROID_ALL (job env)
+      # must follow Robolectric's version and the tests' sdk: the step after
+      # the tests warns when Robolectric downloaded another one.
+      - name: Restore Robolectric android-all cache
+        id: robolectric-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-all-${{ env.ROBOLECTRIC_ANDROID_ALL }}
+
+      - name: Fetch Robolectric android-all jar
+        id: robolectric-fetch
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        run: |
+          name="android-all-instrumented-$ROBOLECTRIC_ANDROID_ALL"
+          dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$ROBOLECTRIC_ANDROID_ALL"
+          mkdir -p "$dir"
+          cd "$dir"
+          for base in https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+            url="$base/org/robolectric/android-all-instrumented/$ROBOLECTRIC_ANDROID_ALL/$name"
+            # --max-time bounds a stalled transfer, which --retry alone does not.
+            opts=(-fsSL --retry 3 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 300)
+            if curl "${opts[@]}" -o "$name.jar.sha512" "$url.jar.sha512" \
+              && curl "${opts[@]}" -o "$name.jar" "$url.jar" \
+              && echo "$(tr -d '[:space:]' < "$name.jar.sha512")  $name.jar" | sha512sum -c -; then
+              echo "fetched=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::warning::Could not fetch $name from $base"
+            rm -f "$name.jar" "$name.jar.sha512"
+          done
+          # Not fatal: Robolectric still tries to download it during the tests.
+          echo "::warning::Robolectric android-all jar not prefetched"
+
+      - name: Save Robolectric android-all cache
+        if: github.ref == 'refs/heads/master' && steps.robolectric-fetch.outputs.fetched == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}
+
       # Old architecture: compiles the hand-written paper spec
       # (android/src/paper), still used by react-native 0.80/0.81 apps.
       - name: Run library Java unit tests
@@ -179,6 +228,17 @@ jobs:
         run: |
           ./gradlew :react-native-view-shot:testDebugUnitTest \
             --no-daemon --stacktrace -PnewArchEnabled=false
+
+      - name: Check the prefetched Robolectric jar is the one used
+        if: always()
+        run: |
+          for d in "$HOME"/.m2/repository/org/robolectric/android-all-instrumented/*/; do
+            [ -d "$d" ] || continue
+            v=$(basename "$d")
+            if [ "$v" != "$ROBOLECTRIC_ANDROID_ALL" ]; then
+              echo "::warning::Robolectric downloaded android-all-instrumented $v during the tests: set ROBOLECTRIC_ANDROID_ALL in ci.yml to it"
+            fi
+          done
 
       # A single ABI: gradle.properties lists four, which compiles every native
       # dependency (Skia, Reanimated, worklets...) four times. arm64-v8a keeps
