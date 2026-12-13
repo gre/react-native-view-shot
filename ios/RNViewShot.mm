@@ -126,9 +126,9 @@ static void RNViewShotFillMasks(CGContextRef ctx, UIView *root, CGPoint origin, 
 
 // An alert is its own window, often the key window, so captureScreen draws every visible window
 // of the scene, lowest first. drawViewHierarchyInRect replaces the pixels under it instead of
-// blending, so each window gets its own image first. Each window's masks go on right after it,
+// blending, so each window gets its own image first. Each window's masks go into that image,
 // so a window above covers the masks of the windows below, as it covers their views.
-static BOOL RNViewShotDrawWindows(CGContextRef ctx, UIWindow *keyWindow, CGSize size, UIGraphicsImageRendererFormat *format)
+static BOOL RNViewShotDrawWindows(UIWindow *keyWindow, CGSize size, UIGraphicsImageRendererFormat *format)
 {
   CGFloat sx = size.width / keyWindow.bounds.size.width;
   CGFloat sy = size.height / keyWindow.bounds.size.height;
@@ -148,12 +148,13 @@ static BOOL RNViewShotDrawWindows(CGContextRef ctx, UIWindow *keyWindow, CGSize 
     if (CGRectIsEmpty(CGRectIntersection(window.frame, keyFrame))) continue;
     CGRect frame = CGRectMake((window.frame.origin.x - keyFrame.origin.x) * sx, (window.frame.origin.y - keyFrame.origin.y) * sy, window.frame.size.width * sx, window.frame.size.height * sy);
     __block BOOL drawn = NO;
-    UIImage *layer = [[[UIGraphicsImageRenderer alloc] initWithSize:frame.size format:format] imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+    UIImage *layer = [[[UIGraphicsImageRenderer alloc] initWithSize:frame.size format:format] imageWithActions:^(UIGraphicsImageRendererContext *context) {
       // YES, as captureScreen did before: a change made just before the call is in the capture.
       drawn = [window drawViewHierarchyInRect:(CGRect){CGPointZero, frame.size} afterScreenUpdates:YES];
+      // The masks go into the window's own image, so they get the window's alpha with it.
+      if (drawn) RNViewShotFillMasks(context.CGContext, window, CGPointZero, sx, sy);
     }];
     [layer drawInRect:frame blendMode:kCGBlendModeNormal alpha:window.alpha];
-    if (drawn) RNViewShotFillMasks(ctx, window, frame.origin, sx, sy);
     success = success || drawn;
   }
   return success;
@@ -335,7 +336,7 @@ RCT_EXPORT_METHOD(captureRef:(nonnull NSNumber *)target
         success = YES;
       }
       else if ([target intValue] == -1) {
-        success = RNViewShotDrawWindows(rendererContext.CGContext, (UIWindow *)rendered, size, rendererFormat);
+        success = RNViewShotDrawWindows((UIWindow *)rendered, size, rendererFormat);
       }
       else {
         // this doesn't work for large views and reports incorrect success even though the image is blank

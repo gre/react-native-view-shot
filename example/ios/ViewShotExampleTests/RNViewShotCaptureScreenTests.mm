@@ -196,6 +196,22 @@ static NSArray<NSString *> *QuadrantColors(UIImage *image)
   XCTAssertEqualObjects(QuadrantColors(image), expected);
 }
 
+- (void)testAlertWindow_masksGetTheWindowAlpha
+{
+  CGSize size = self.alertWindow.bounds.size;
+  // A black mask over the bottom left of a half transparent alert window. On screen the red
+  // app shows through it, as it does through the rest of that window.
+  UIView *mask = [[UIView alloc] initWithFrame:CGRectMake(0, size.height / 2, size.width / 2, size.height / 2)];
+  [mask setValue:@"rn-view-shot-mask:ff000000" forKey:@"nativeID"];
+  [self.alertWindow addSubview:mask];
+  self.alertWindow.alpha = 0.5;
+
+  NSArray<NSString *> *colors = QuadrantColors([self captureScreen]);
+  // It was "black" when the mask was filled on the capture at full opacity.
+  XCTAssertTrue([colors[2] hasPrefix:@"rgba("], @"the mask is %@", colors[2]);
+  XCTAssertEqualObjects(colors[3], @"red");
+}
+
 - (void)testSmallKeyWindow_capturesItsPartOfTheScreen
 {
   CGSize size = self.appWindow.bounds.size;
