@@ -132,13 +132,21 @@ static BOOL RNViewShotDrawWindows(CGContextRef ctx, UIWindow *keyWindow, CGSize 
 {
   CGFloat sx = size.width / keyWindow.bounds.size.width;
   CGFloat sy = size.height / keyWindow.bounds.size.height;
-  NSArray<UIWindow *> *windows = [keyWindow.windowScene.windows sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
+  // A window with no scene is in no scene's list, so it is drawn alone, as before.
+  NSArray<UIWindow *> *windows = keyWindow.windowScene.windows ?: @[];
+  if (![windows containsObject:keyWindow]) windows = [windows arrayByAddingObject:keyWindow];
+  windows = [windows sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
     return [@(a.windowLevel) compare:@(b.windowLevel)];
   }];
+  // The capture is the key window's part of the screen. A key window can be smaller than the
+  // screen (a floating SDK window), so each window is placed relative to it.
+  CGRect keyFrame = keyWindow.frame;
   BOOL success = NO;
   for (UIWindow *window in windows) {
     if (window.hidden || window.alpha <= 0) continue;
-    CGRect frame = CGRectMake(window.frame.origin.x * sx, window.frame.origin.y * sy, window.frame.size.width * sx, window.frame.size.height * sy);
+    // Skips a window with an empty frame, and a window outside the capture.
+    if (CGRectIsEmpty(CGRectIntersection(window.frame, keyFrame))) continue;
+    CGRect frame = CGRectMake((window.frame.origin.x - keyFrame.origin.x) * sx, (window.frame.origin.y - keyFrame.origin.y) * sy, window.frame.size.width * sx, window.frame.size.height * sy);
     __block BOOL drawn = NO;
     UIImage *layer = [[[UIGraphicsImageRenderer alloc] initWithSize:frame.size format:format] imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
       // YES, as captureScreen did before: a change made just before the call is in the capture.

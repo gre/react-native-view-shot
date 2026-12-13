@@ -196,6 +196,32 @@ static NSArray<NSString *> *QuadrantColors(UIImage *image)
   XCTAssertEqualObjects(QuadrantColors(image), expected);
 }
 
+- (void)testSmallKeyWindow_capturesItsPartOfTheScreen
+{
+  CGSize size = self.appWindow.bounds.size;
+  // A key window over the bottom right quarter of the screen, with a green top half.
+  UIWindow *small = [[UIWindow alloc] initWithWindowScene:self.appWindow.windowScene];
+  small.frame = CGRectMake(size.width / 2, size.height / 2, size.width / 2, size.height / 2);
+  small.windowLevel = UIWindowLevelAlert + 2;
+  small.backgroundColor = UIColor.clearColor;
+  UIView *top = [[UIView alloc] initWithFrame:CGRectMake(0, 0, size.width / 2, size.height / 4)];
+  top.backgroundColor = UIColor.greenColor;
+  [small addSubview:top];
+  // A visible window with an empty frame has nothing to draw.
+  UIWindow *empty = [[UIWindow alloc] initWithWindowScene:self.appWindow.windowScene];
+  empty.frame = CGRectZero;
+  empty.hidden = NO;
+  [small makeKeyAndVisible];
+
+  UIImage *image = [self captureScreen];
+  small.hidden = YES;
+  empty.hidden = YES;
+
+  // When each window was placed at its screen position, the alert's blue half filled the capture.
+  NSArray<NSString *> *expected = @[ @"green", @"green", @"red", @"red" ];
+  XCTAssertEqualObjects(QuadrantColors(image), expected);
+}
+
 - (void)testCaptureScreen_includesAChangeMadeJustBeforeTheCall
 {
   [self waitForScreenUpdate];
