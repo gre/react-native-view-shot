@@ -212,6 +212,12 @@ Returns a Promise of the image URI.
 - Windows above the app, such as an `Alert.alert` or a `<Modal>`, are in the
   capture, with the dim behind them. On Android, a window with `FLAG_SECURE`
   is drawn black, as in a system screenshot.
+- [Android] Only the windows the activity opened are added: its dialogs, and
+  the popups opened from them. A window of another activity, an app overlay
+  window and a toast are not in the capture.
+- [Android] On API 26 and 27, a dialog that shows a hardware bitmap
+  (`Bitmap.Config.HARDWARE`, which image libraries such as Glide and Coil can
+  decode to) is not in the capture.
 - [Android] On API 26+, `captureScreen` snapshots the window via `PixelCopy`,
   so `TextureView` content (maps, video, camera previews that use one) keeps
   its on-screen z-order under the views above it. A `SurfaceView` is a

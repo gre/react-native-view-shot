@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Picture;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -13,8 +14,10 @@ import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
+import android.os.IBinder;
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.StringDef;
 
 import android.os.Looper;
@@ -967,10 +970,17 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
                     contentView.getLocationOnScreen(origin);
                     for (final View root : windowsAbove(contentView.getRootView())) {
                         if (cancelled.get()) return;
-                        // One window that cannot be drawn (a software draw throws on a hardware
-                        // bitmap) is left out. The other windows are still drawn.
+                        // One window that cannot be drawn is left out. The other windows are still drawn.
                         try {
-                            layers.add(readWindow(root, origin));
+                            final WindowLayer layer = readWindow(root, origin);
+                            synchronized (layers) {
+                                // The caller gave up while this window was read, so nobody draws it.
+                                if (cancelled.get()) {
+                                    if (layer.software != null) layer.software.recycle();
+                                    return;
+                                }
+                                layers.add(layer);
+                            }
                         } catch (final Throwable ex) {
                             Log.w(TAG, "Cannot draw a window above the activity", ex);
                         }
@@ -979,6 +989,12 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
             }, new AtomicBoolean(false));
         } catch (final Throwable ex) {
             Log.w(TAG, "Cannot read the windows above the activity", ex);
+            synchronized (layers) {
+                for (final WindowLayer layer : layers) {
+                    if (layer.software != null) layer.software.recycle();
+                }
+                layers.clear();
+            }
             return;
         }
         final Canvas canvas = new Canvas(bitmap);
@@ -1052,8 +1068,15 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
                 parent.setWillNotDraw(false);
             }
             final Bitmap bitmap = Bitmap.createBitmap(root.getWidth(), root.getHeight(), Bitmap.Config.ARGB_8888);
-            root.draw(new Canvas(bitmap));
-            return bitmap;
+            try {
+                root.draw(new Canvas(bitmap));
+                return bitmap;
+            } catch (final RuntimeException ex) {
+                // A software canvas throws on a hardware bitmap (Glide and Coil can decode to one).
+                bitmap.recycle();
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) throw ex;
+                return drawWithPicture(root);
+            }
         } finally {
             // Last first: when two TextureViews share a parent, the first one saved the parent's real value.
             for (int i = patches.size() - 1; i >= 0; i--) {
@@ -1061,6 +1084,27 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
                 parents.get(i).getOverlay().remove(patches.get(i));
                 patches.get(i).getBitmap().recycle();
             }
+        }
+    }
+
+    // A Picture can hold hardware bitmaps, and from API 28 the system can draw one into a bitmap.
+    // That bitmap is a hardware bitmap too, so it is copied for the software canvas of the capture.
+    @RequiresApi(Build.VERSION_CODES.P)
+    @NonNull
+    private static Bitmap drawWithPicture(@NonNull final View root) {
+        final Picture picture = new Picture();
+        try {
+            root.draw(picture.beginRecording(root.getWidth(), root.getHeight()));
+        } finally {
+            picture.endRecording();
+        }
+        final Bitmap hardware = Bitmap.createBitmap(picture);
+        try {
+            final Bitmap copy = hardware.copy(Bitmap.Config.ARGB_8888, false);
+            if (copy == null) throw new IllegalStateException("Cannot copy the window's hardware bitmap");
+            return copy;
+        } finally {
+            hardware.recycle();
         }
     }
 
@@ -1115,23 +1159,40 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
         }
     }
 
-    /** The visible window roots after the activity's, lowest first, as mViews lists them. */
+    /**
+     * The visible window roots the activity owns that come after its own, lowest first, as mViews
+     * lists them. mViews holds every window of the process, so another activity's windows are in
+     * it too (split screen, picture in picture, a translucent activity above this one).
+     */
     @NonNull
     static List<View> selectWindowsAbove(@NonNull final List<?> roots, @NonNull final View decor) {
         final List<View> result = new ArrayList<>();
+        // A dialog has the activity's token. A popup has the window token of the window it opened
+        // from, which can be a dialog. So each window we keep adds its own window token.
+        final Set<IBinder> owned = new HashSet<>();
         boolean above = false;
         for (final Object view : roots) {
+            if (!(view instanceof View)) continue;
+            final View root = (View) view;
             if (view == decor) {
                 above = true;
-            } else if (above && view instanceof View) {
-                final View root = (View) view;
-                if (root.isAttachedToWindow() && root.getWindowVisibility() == VISIBLE
-                        && root.getWidth() > 0 && root.getHeight() > 0) {
-                    result.add(root);
-                }
+                owned.add(layoutToken(root));
+            } else if (!above || !owned.contains(layoutToken(root))) {
+                continue;
+            } else if (root.isAttachedToWindow() && root.getWindowVisibility() == VISIBLE
+                    && root.getWidth() > 0 && root.getHeight() > 0) {
+                result.add(root);
             }
+            owned.add(root.getWindowToken());
+            owned.remove(null);
         }
         return result;
+    }
+
+    @Nullable
+    private static IBinder layoutToken(@NonNull final View root) {
+        final ViewGroup.LayoutParams params = root.getLayoutParams();
+        return params instanceof WindowManager.LayoutParams ? ((WindowManager.LayoutParams) params).token : null;
     }
     //endregion
 

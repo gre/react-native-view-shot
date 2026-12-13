@@ -16,10 +16,12 @@ import static org.mockito.Mockito.when;
 
 import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
+import android.os.IBinder;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewGroupOverlay;
+import android.view.WindowManager;
 
 import org.junit.After;
 import org.junit.Before;
@@ -61,8 +63,13 @@ public class WindowsAboveTest {
 
     // ---- selectWindowsAbove ----------------------------------------------
 
-    private static View window(boolean attached, int visibility, int width, int height) {
+    /** A window root. `token` is who it belongs to: an activity, or the window it opened from. */
+    private static View window(IBinder token, boolean attached, int visibility, int width, int height) {
         final View v = mock(View.class);
+        final WindowManager.LayoutParams params = new WindowManager.LayoutParams();
+        params.token = token;
+        when(v.getLayoutParams()).thenReturn(params);
+        when(v.getWindowToken()).thenReturn(mock(IBinder.class));
         when(v.isAttachedToWindow()).thenReturn(attached);
         when(v.getWindowVisibility()).thenReturn(visibility);
         when(v.getWidth()).thenReturn(width);
@@ -70,15 +77,20 @@ public class WindowsAboveTest {
         return v;
     }
 
+    private static View window(IBinder token) {
+        return window(token, true, View.VISIBLE, 80, 40);
+    }
+
     @Test
     public void picksTheVisibleWindowsAboveTheActivityLowestFirst() {
-        final View below = window(true, View.VISIBLE, 100, 100);
-        final View decor = window(true, View.VISIBLE, 100, 100);
-        final View dialog = window(true, View.VISIBLE, 80, 40);
-        final View hidden = window(true, View.GONE, 80, 40);
-        final View detached = window(false, View.VISIBLE, 80, 40);
-        final View empty = window(true, View.VISIBLE, 0, 40);
-        final View alert = window(true, View.VISIBLE, 60, 30);
+        final IBinder activity = mock(IBinder.class);
+        final View below = window(activity);
+        final View decor = window(activity, true, View.VISIBLE, 100, 100);
+        final View dialog = window(activity);
+        final View hidden = window(activity, true, View.GONE, 80, 40);
+        final View detached = window(activity, false, View.VISIBLE, 80, 40);
+        final View empty = window(activity, true, View.VISIBLE, 0, 40);
+        final View alert = window(activity);
 
         final List<View> result = ViewShot.selectWindowsAbove(
             Arrays.asList(below, decor, dialog, hidden, detached, empty, "not a view", alert), decor);
@@ -88,10 +100,45 @@ public class WindowsAboveTest {
 
     @Test
     public void picksNoWindowWhenTheActivityIsNotListed() {
-        final View decor = window(true, View.VISIBLE, 100, 100);
-        final View dialog = window(true, View.VISIBLE, 80, 40);
+        final IBinder activity = mock(IBinder.class);
+        final View decor = window(activity, true, View.VISIBLE, 100, 100);
+        final View dialog = window(activity);
 
         assertTrue(ViewShot.selectWindowsAbove(Arrays.asList(dialog), decor).isEmpty());
+    }
+
+    @Test
+    public void leavesOutTheWindowsOfAnotherActivity() {
+        final IBinder activity = mock(IBinder.class);
+        final IBinder otherActivity = mock(IBinder.class);
+        final View decor = window(activity, true, View.VISIBLE, 100, 100);
+        final View dialog = window(activity);
+        final View otherDecor = window(otherActivity, true, View.VISIBLE, 100, 100);
+        final View otherDialog = window(otherActivity);
+        // An overlay or a toast belongs to no activity.
+        final View overlay = window(null);
+
+        final List<View> result = ViewShot.selectWindowsAbove(
+            Arrays.asList(decor, dialog, otherDecor, otherDialog, overlay), decor);
+
+        assertEquals(Arrays.asList(dialog), result);
+    }
+
+    @Test
+    public void picksAPopupOpenedFromAWindowOfTheActivity() {
+        final IBinder activity = mock(IBinder.class);
+        final IBinder otherActivity = mock(IBinder.class);
+        final View decor = window(activity, true, View.VISIBLE, 100, 100);
+        final View popup = window(decor.getWindowToken());
+        final View dialog = window(activity);
+        final View popupInDialog = window(dialog.getWindowToken());
+        final View otherDialog = window(otherActivity);
+        final View popupInOtherDialog = window(otherDialog.getWindowToken());
+
+        final List<View> result = ViewShot.selectWindowsAbove(
+            Arrays.asList(decor, popup, dialog, popupInDialog, otherDialog, popupInOtherDialog), decor);
+
+        assertEquals(Arrays.asList(popup, dialog, popupInDialog), result);
     }
 
     // ---- drawInSoftware --------------------------------------------------
