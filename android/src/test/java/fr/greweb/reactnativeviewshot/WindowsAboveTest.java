@@ -1,6 +1,7 @@
 package fr.greweb.reactnativeviewshot;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -139,6 +140,21 @@ public class WindowsAboveTest {
             Arrays.asList(decor, popup, dialog, popupInDialog, otherDialog, popupInOtherDialog), decor);
 
         assertEquals(Arrays.asList(popup, dialog, popupInDialog), result);
+    }
+
+    /** Stands in for ViewRootImpl, which keeps the window's params in this field. */
+    private static final class ViewRoot {
+        final WindowManager.LayoutParams mWindowAttributes = new WindowManager.LayoutParams();
+    }
+
+    @Test
+    public void readsTheTokenFromTheViewRoot() {
+        final ViewRoot viewRoot = new ViewRoot();
+        viewRoot.mWindowAttributes.token = mock(IBinder.class);
+
+        assertEquals(viewRoot.mWindowAttributes.token, ViewShot.viewRootToken(viewRoot));
+        assertNull(ViewShot.viewRootToken(null));
+        assertNull(ViewShot.viewRootToken(new Object()));
     }
 
     // ---- drawInSoftware --------------------------------------------------

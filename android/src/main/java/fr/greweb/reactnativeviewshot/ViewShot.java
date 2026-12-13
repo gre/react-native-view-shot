@@ -1192,7 +1192,25 @@ public class ViewShot implements UIBlock, com.facebook.react.fabric.interop.UIBl
     @Nullable
     private static IBinder layoutToken(@NonNull final View root) {
         final ViewGroup.LayoutParams params = root.getLayoutParams();
-        return params instanceof WindowManager.LayoutParams ? ((WindowManager.LayoutParams) params).token : null;
+        final IBinder token = params instanceof WindowManager.LayoutParams ? ((WindowManager.LayoutParams) params).token : null;
+        if (token != null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return token;
+        return viewRootToken(root.getParent());
+    }
+
+    // Below Android 9, Dialog.show() gives the window manager a copy of the dialog's params, and
+    // only the copy gets the token. When the dialog changes an attribute later (a React Native
+    // Modal does), its view gets the params without the token. The view root still has it.
+    @Nullable
+    static IBinder viewRootToken(@Nullable final Object viewRoot) {
+        if (viewRoot == null) return null;
+        try {
+            final java.lang.reflect.Field field = viewRoot.getClass().getDeclaredField("mWindowAttributes");
+            field.setAccessible(true);
+            final Object params = field.get(viewRoot);
+            return params instanceof WindowManager.LayoutParams ? ((WindowManager.LayoutParams) params).token : null;
+        } catch (final Throwable ex) {
+            return null;
+        }
     }
     //endregion
 
