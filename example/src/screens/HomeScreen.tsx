@@ -54,6 +54,14 @@ const testCases: { [category: string]: TestCase[] } = {
       status: 'tested',
     },
     {
+      key: 'CaptureScreenWindows',
+      title: 'captureScreen over an alert or a modal',
+      description: 'An alert or a modal opens its own window (#794)',
+      emoji: '🪟',
+      priority: 'high',
+      status: 'new',
+    },
+    {
       key: 'Transparency',
       title: 'Transparency',
       description: 'PNG with transparent background test',

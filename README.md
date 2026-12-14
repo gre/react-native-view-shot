@@ -209,6 +209,15 @@ This method will capture the contents of the currently displayed screen as a nat
 Returns a Promise of the image URI.
 
 - **`options`**: the same options as in `captureRef` method.
+- Windows above the app, such as an `Alert.alert` or a `<Modal>`, are in the
+  capture, with the dim behind them. On Android, a window with `FLAG_SECURE`
+  is drawn black, as in a system screenshot.
+- [Android] Only the windows the activity opened are added: its dialogs, and
+  the popups opened from them. A window of another activity, an app overlay
+  window and a toast are not in the capture.
+- [Android] On API 26 and 27, a dialog that shows a hardware bitmap
+  (`Bitmap.Config.HARDWARE`, which image libraries such as Glide and Coil can
+  decode to) is not in the capture.
 - [Android] On API 26+, `captureScreen` snapshots the window via `PixelCopy`,
   so `TextureView` content (maps, video, camera previews that use one) keeps
   its on-screen z-order under the views above it. A `SurfaceView` is a
@@ -275,7 +284,6 @@ export function SensitiveScreen() {
 - **Overflow & Ancestor Clipping**: `<MaskView>` enforces `overflow: "hidden"` on its container so children extending outside its bounds cannot leak into captures. Masks also strictly respect ancestor clipping bounds (e.g. `overflow: "hidden"` containers or `ScrollView` viewports) and will never paint over content outside clipped parent boundaries.
 - **Transforms & Nested Scroll**: Nested views, rotation/scaling transforms, and scroll containers (`snapshotContentContainer` both `true` and `false`) are automatically tracked and masked at their exact relative positions.
 - **Platform Limitations**:
-  - **Android `<Modal>`**: On Android, React Native's `<Modal>` renders into an independent native `Dialog` window rather than the activity decor view. Full-window captures using `captureScreen` target the activity window and do not capture views in separate dialog windows. To capture and mask content inside an Android modal, call `captureRef` on a view within that modal.
   - **Active Animations & PixelCopy (`captureScreen`)**: On Android API 26+, `captureScreen` snapshots the hardware window via `PixelCopy`. Because `PixelCopy` reads the hardware surface asynchronously, during rapid continuous animation or fling scrolling the compositor buffer and View hierarchy coordinates may differ by one frame. For guaranteed frame-synchronous masking during active scrolling or animations, use `captureRef` (which renders views and masks in the exact same synchronous UI-thread pass).
   - **Web and Windows**: MaskView native masking is currently supported on Android and iOS. On Web and Windows, native masking is not supported; in development builds (`__DEV__`), a warning is logged so developers never inadvertently assume content is masked on these platforms. Always protect sensitive data appropriately when capturing on Web/Windows.
 

@@ -182,6 +182,38 @@ public class MaskViewCollectionTest {
     }
 
     @Test
+    public void collectMaskViews_marksAMaskInAnotherWindowWithoutARect() {
+        // A React Native Modal host returns its dialog's views from getChildAt.
+        ViewGroup root = mock(ViewGroup.class);
+        when(root.getVisibility()).thenReturn(View.VISIBLE);
+        when(root.getAlpha()).thenReturn(1.0f);
+        when(root.getRootView()).thenReturn(root);
+        ViewGroup modalHost = mock(ViewGroup.class);
+        when(modalHost.getVisibility()).thenReturn(View.VISIBLE);
+        when(modalHost.getAlpha()).thenReturn(1.0f);
+        View maskInDialog = mock(View.class);
+        when(maskInDialog.getVisibility()).thenReturn(View.VISIBLE);
+        when(maskInDialog.getAlpha()).thenReturn(1.0f);
+        when(maskInDialog.getWidth()).thenReturn(100);
+        when(maskInDialog.getHeight()).thenReturn(50);
+        when(maskInDialog.getRootView()).thenReturn(mock(View.class));
+        when(maskInDialog.getTag(com.facebook.react.R.id.view_tag_native_id))
+            .thenReturn(ViewShot.MASK_TAG_PREFIX + "ff000000");
+        when(root.getChildCount()).thenReturn(1);
+        when(root.getChildAt(0)).thenReturn(modalHost);
+        when(modalHost.getChildCount()).thenReturn(1);
+        when(modalHost.getChildAt(0)).thenReturn(maskInDialog);
+
+        List<ViewShot.MaskInfo> masks = new ArrayList<>();
+        Set<View> maskedNodes = new HashSet<>();
+        ViewShot.collectMaskViews(root, root, masks, maskedNodes);
+
+        // The dialog draws this mask. Here it only stops the views under it from being drawn.
+        assertTrue(masks.isEmpty());
+        assertTrue(maskedNodes.contains(maskInDialog));
+    }
+
+    @Test
     public void collectMaskViews_skipsZeroSizeViewFromMaskListButMarksNode() {
         ViewGroup root = mock(ViewGroup.class);
         when(root.getVisibility()).thenReturn(View.VISIBLE);
