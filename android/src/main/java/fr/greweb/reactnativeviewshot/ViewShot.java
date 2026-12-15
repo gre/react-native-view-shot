@@ -1596,12 +1596,10 @@ public class ViewShot {
             final float sy = v.getScaleY();
             if (effectiveAlpha <= 0f || sx == 0f || sy == 0f) return 0f;
 
-            c.translate(v.getLeft() + v.getTranslationX(), v.getTop() + v.getTranslationY());
-            if (v.getRotation() != 0f) {
-                c.rotate(v.getRotation(), v.getPivotX(), v.getPivotY());
-            }
-            if (sx != 1f || sy != 1f) {
-                c.scale(sx, sy, v.getPivotX(), v.getPivotY());
+            c.translate(v.getLeft(), v.getTop());
+            final Matrix matrix = v.getMatrix();
+            if (matrix != null && !matrix.isIdentity()) {
+                c.concat(matrix);
             }
             final Rect clipBounds = v.getClipBounds();
             if (clipBounds != null) {
@@ -1631,7 +1629,6 @@ public class ViewShot {
     }
 
     private static boolean clipsDescendants(@NonNull final ViewGroup vg) {
-        if (vg.getClipChildren()) return true;
         if (vg instanceof ReactOverflowView) {
             final String overflow = ((ReactOverflowView) vg).getOverflow();
             return overflow != null && !"visible".equals(overflow);
