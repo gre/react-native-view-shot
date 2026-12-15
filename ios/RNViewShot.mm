@@ -103,6 +103,63 @@ static CGRect RNViewShotComputeAncestorClipRect(UIView *view, UIView *root)
   return clip;
 }
 
+// Fills the mask views inside `root`. `origin` is where root's top left is in the output, and
+// `sx`/`sy` scale root's points to output pixels.
+static void RNViewShotFillMasks(CGContextRef ctx, UIView *root, CGPoint origin, CGFloat sx, CGFloat sy)
+{
+  NSMutableArray<UIView *> *maskViews = [NSMutableArray array];
+  RNViewShotCollectMaskViews(root, maskViews);
+  for (UIView *mask in maskViews) {
+    CGRect maskRect = [mask convertRect:mask.bounds toView:root];
+    CGRect clipRect = RNViewShotComputeAncestorClipRect(mask, root);
+    CGRect finalRect = CGRectIntersection(maskRect, clipRect);
+    if (CGRectIsNull(finalRect) || CGRectIsEmpty(finalRect)) {
+      continue;
+    }
+    finalRect = CGRectMake(origin.x + finalRect.origin.x * sx, origin.y + finalRect.origin.y * sy, finalRect.size.width * sx, finalRect.size.height * sy);
+    CGContextSaveGState(ctx);
+    CGContextSetFillColorWithColor(ctx, RNViewShotParseMaskColor(RNViewShotGetNativeId(mask)).CGColor);
+    CGContextFillRect(ctx, finalRect);
+    CGContextRestoreGState(ctx);
+  }
+}
+
+// An alert is its own window, often the key window, so captureScreen draws every visible window
+// of the scene, lowest first. drawViewHierarchyInRect replaces the pixels under it instead of
+// blending, so each window gets its own image first. Each window's masks go into that image,
+// so a window above covers the masks of the windows below, as it covers their views.
+static BOOL RNViewShotDrawWindows(UIWindow *keyWindow, CGSize size, UIGraphicsImageRendererFormat *format)
+{
+  CGFloat sx = size.width / keyWindow.bounds.size.width;
+  CGFloat sy = size.height / keyWindow.bounds.size.height;
+  // A window with no scene is in no scene's list, so it is drawn alone, as before.
+  NSArray<UIWindow *> *windows = keyWindow.windowScene.windows ?: @[];
+  if (![windows containsObject:keyWindow]) windows = [windows arrayByAddingObject:keyWindow];
+  windows = [windows sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
+    return [@(a.windowLevel) compare:@(b.windowLevel)];
+  }];
+  // The capture is the key window's part of the screen. A key window can be smaller than the
+  // screen (a floating SDK window), so each window is placed relative to it.
+  CGRect keyFrame = keyWindow.frame;
+  BOOL success = NO;
+  for (UIWindow *window in windows) {
+    if (window.hidden || window.alpha <= 0) continue;
+    // Skips a window with an empty frame, and a window outside the capture.
+    if (CGRectIsEmpty(CGRectIntersection(window.frame, keyFrame))) continue;
+    CGRect frame = CGRectMake((window.frame.origin.x - keyFrame.origin.x) * sx, (window.frame.origin.y - keyFrame.origin.y) * sy, window.frame.size.width * sx, window.frame.size.height * sy);
+    __block BOOL drawn = NO;
+    UIImage *layer = [[[UIGraphicsImageRenderer alloc] initWithSize:frame.size format:format] imageWithActions:^(UIGraphicsImageRendererContext *context) {
+      // YES, as captureScreen did before: a change made just before the call is in the capture.
+      drawn = [window drawViewHierarchyInRect:(CGRect){CGPointZero, frame.size} afterScreenUpdates:YES];
+      // The masks go into the window's own image, so they get the window's alpha with it.
+      if (drawn) RNViewShotFillMasks(context.CGContext, window, CGPointZero, sx, sy);
+    }];
+    [layer drawInRect:frame blendMode:kCGBlendModeNormal alpha:window.alpha];
+    success = success || drawn;
+  }
+  return success;
+}
+
 @implementation RNViewShot
 
 RCT_EXPORT_MODULE()
@@ -278,36 +335,20 @@ RCT_EXPORT_METHOD(captureRef:(nonnull NSNumber *)target
         [rendered.layer renderInContext:rendererContext.CGContext];
         success = YES;
       }
+      else if ([target intValue] == -1) {
+        success = RNViewShotDrawWindows((UIWindow *)rendered, size, rendererFormat);
+      }
       else {
         // this doesn't work for large views and reports incorrect success even though the image is blank
         success = [rendered drawViewHierarchyInRect:(CGRect){CGPointZero, size} afterScreenUpdates:YES];
       }
 
-      if (success) {
-        NSMutableArray<UIView *> *maskViews = [NSMutableArray array];
-        RNViewShotCollectMaskViews(rendered, maskViews);
-        if (maskViews.count > 0) {
-          CGContextRef ctx = rendererContext.CGContext;
-          BOOL needsScale = !renderInContext && !CGSizeEqualToSize(size, naturalSize) && naturalSize.width > 0 && naturalSize.height > 0;
-          CGFloat sx = needsScale ? size.width / naturalSize.width : 1.0;
-          CGFloat sy = needsScale ? size.height / naturalSize.height : 1.0;
-
-          for (UIView *mask in maskViews) {
-            CGRect maskRect = [mask convertRect:mask.bounds toView:rendered];
-            CGRect clipRect = RNViewShotComputeAncestorClipRect(mask, rendered);
-            CGRect finalRect = CGRectIntersection(maskRect, clipRect);
-            if (CGRectIsNull(finalRect) || CGRectIsEmpty(finalRect)) {
-              continue;
-            }
-            if (needsScale) {
-              finalRect = CGRectMake(finalRect.origin.x * sx, finalRect.origin.y * sy, finalRect.size.width * sx, finalRect.size.height * sy);
-            }
-            CGContextSaveGState(ctx);
-            CGContextSetFillColorWithColor(ctx, RNViewShotParseMaskColor(RNViewShotGetNativeId(mask)).CGColor);
-            CGContextFillRect(ctx, finalRect);
-            CGContextRestoreGState(ctx);
-          }
-        }
+      // captureScreen without useRenderInContext already filled each window's masks.
+      if (success && (renderInContext || [target intValue] != -1)) {
+        BOOL needsScale = !renderInContext && !CGSizeEqualToSize(size, naturalSize) && naturalSize.width > 0 && naturalSize.height > 0;
+        CGFloat sx = needsScale ? size.width / naturalSize.width : 1.0;
+        CGFloat sy = needsScale ? size.height / naturalSize.height : 1.0;
+        RNViewShotFillMasks(rendererContext.CGContext, rendered, CGPointZero, sx, sy);
       }
     }];
 
