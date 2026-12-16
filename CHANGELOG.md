@@ -1,5 +1,15 @@
 # react-native-view-shot
 
+## 6.4.1
+
+### Patch Changes
+
+- [#802](https://github.com/gre/react-native-view-shot/pull/802) [`56443a8`](https://github.com/gre/react-native-view-shot/commit/56443a82a1c13120aa5e730a0cd8057fe673525f) Thanks [@schmod](https://github.com/schmod)! - Android: `captureRef` (and the `view.draw()` fallback path of `captureScreen`) now preserves z-order when capturing `TextureView`s (and `SurfaceView`s with `handleGLSurfaceViewOnAndroid`) by compositing them in drawing order and re-drawing sibling overlays above each view clipped to its bounds. This keeps overlays visible on top of maps, video, or camera previews even for occluded, `opacity: 0`, or off-screen views.
+
+- [#795](https://github.com/gre/react-native-view-shot/pull/795) [`7954923`](https://github.com/gre/react-native-view-shot/commit/7954923451f83b92dee5dfe201b18d9ec278c033) Thanks [@heyfuaad](https://github.com/heyfuaad)! - `captureScreen` now includes alerts and modals. On Android, an `Alert.alert` and a `Modal` open their own window, which was missing from the capture, together with the dim behind it. On iOS, an open alert is the key window, so the capture showed only the alert and not the app behind it. Android draws each window the activity opened (its dialogs and their popups) on top of the capture. iOS draws every visible window of the scene, lowest first. Each window's `MaskView`s are filled right after that window, so a window above covers them. A window with `FLAG_SECURE` is drawn black, as in a system screenshot.
+
+- [#796](https://github.com/gre/react-native-view-shot/pull/796) [`39b08f9`](https://github.com/gre/react-native-view-shot/commit/39b08f94932f1508181b72290e0b840d611033d1) Thanks [@gre](https://github.com/gre)! - Android (new architecture): capture through a `UIManagerListener` instead of the deprecated Fabric `addUIBlock` interop. iOS: fix the `-Wundeclared-selector` warning on `nativeId`.
+
 ## 6.4.0
 
 ### Minor Changes
