@@ -48,10 +48,13 @@ import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -623,16 +626,12 @@ public class ViewShot {
         final AtomicReference<Bitmap> originalBitmapRef = new AtomicReference<>();
         final AtomicReference<Canvas> canvasRef = new AtomicReference<>();
         final AtomicReference<Point> resolutionRef = new AtomicReference<>();
-        final AtomicReference<List<MaskInfo>> maskInfosRef = new AtomicReference<>(Collections.<MaskInfo>emptyList());
-        final AtomicReference<Set<View>> maskedNodesRef = new AtomicReference<>(Collections.<View>emptySet());
-        // Recycling the canvas-backing bitmap is split between the caller
-        // (background thread) and the UI runnable so we can safely return
-        // the bitmap to the pool even when the caller times out mid-draw.
-        // Both sides do `getAndSet(null)` after the UI task has finished;
-        // exactly one wins the CAS and recycles, never returning a bitmap
-        // that might still be in use by view.draw() on the UI thread.
+        // Recycling canvas/SurfaceView bitmaps is split between the caller and
+        // the UI runnable via CAS (`getAndSet(null)`) so neither thread ever
+        // returns a bitmap to the pool while the UI thread may still be drawing.
         final AtomicReference<Bitmap> originalToRecycle = new AtomicReference<>();
-        final AtomicBoolean uiTaskFinished = new AtomicBoolean(false);
+        final AtomicReference<Collection<Bitmap>> svToRecycle = new AtomicReference<>();
+        final AtomicBoolean uiTaskFinished = new AtomicBoolean(true);
         Bitmap bitmap = null;
         Bitmap originalBitmap = null;
         try {
@@ -640,6 +639,13 @@ public class ViewShot {
             paint.setAntiAlias(true);
             paint.setFilterBitmap(true);
             paint.setDither(true);
+
+            final Map<SurfaceView, Bitmap> surfaceBitmaps = handleGLSurfaceView
+                    ? captureSurfaceViews(view)
+                    : Collections.emptyMap();
+            if (!surfaceBitmaps.isEmpty()) {
+                svToRecycle.set(surfaceBitmaps.values());
+            }
 
             // Uncomment next line if you want to wait attached android studio debugger:
             //   Debug.waitForDebugger();
@@ -663,6 +669,7 @@ public class ViewShot {
             // can briefly stall rendering (frame drops) for the duration of the
             // capture; we accept that over the alternative of an unpaired-mark
             // window mutating the live tree.
+            uiTaskFinished.set(false);
             runOnUiThreadBlocking(new CancellableUiTask() {
                 @Override
                 public void run(@NonNull AtomicBoolean cancelled) {
@@ -762,10 +769,10 @@ public class ViewShot {
                             final List<MaskInfo> maskInfos = new ArrayList<>();
                             final Set<View> maskedNodes = new HashSet<>();
                             collectMaskViews(view, view, maskInfos, maskedNodes);
-                            maskInfosRef.set(maskInfos);
-                            maskedNodesRef.set(maskedNodes);
                             markSubtreeAlphaLayers(view, alphaLayered);
                             view.draw(c);
+                            compositeDeferredViews(c, view, paint, surfaceBitmaps, maskedNodes);
+                            drawMasks(c, maskInfos);
                         } finally {
                             for (View v : alphaLayered) {
                                 v.setLayerType(View.LAYER_TYPE_NONE, null);
@@ -795,9 +802,12 @@ public class ViewShot {
                         // and compression — recycling here would return a live
                         // bitmap to the pool. The caller's own finally CAS-
                         // recycles at the end of captureViewImpl.
-                        if (cancelled.get() && allocatedBitmap != null) {
-                            final Bitmap toRecycle = originalToRecycle.getAndSet(null);
-                            if (toRecycle != null) recycleBitmap(toRecycle);
+                        if (cancelled.get()) {
+                            recycleBitmaps(svToRecycle);
+                            if (allocatedBitmap != null) {
+                                final Bitmap toRecycle = originalToRecycle.getAndSet(null);
+                                if (toRecycle != null) recycleBitmap(toRecycle);
+                            }
                         }
                     }
                 }
@@ -815,55 +825,6 @@ public class ViewShot {
             }
             final int w = resolution.x;
             final int h = resolution.y;
-
-            //after view is drawn, go through children
-            final Set<View> maskedNodes = maskedNodesRef.get();
-            final List<View> childrenList = getAllChildren(view, maskedNodes != null ? maskedNodes : Collections.<View>emptySet());
-
-            final View captureRoot = view.getRootView();
-            for (final View child : childrenList) {
-                // A React Native Modal returns its dialog's views as its own children. They are in
-                // another window, which drawWindowsAbove draws, so they are not drawn here.
-                if (child.getRootView() != captureRoot) continue;
-                // skip any child that we don't know how to process
-                if (child instanceof TextureView) {
-                    // skip all invisible to user child views
-                    if (child.getVisibility() != VISIBLE) continue;
-
-                    final TextureView tvChild = (TextureView) child;
-                    final boolean wasOpaque = tvChild.isOpaque();
-                    // NOTE (olku): get re-usable bitmap. TextureView should use bitmaps with matching size,
-                    // otherwise content of the TextureView will be scaled to provided bitmap dimensions
-                    final Bitmap childBitmapBuffer = getExactBitmapForScreenshot(child.getWidth(), child.getHeight());
-                    final int countCanvasSave = c.save();
-                    try {
-                        tvChild.setOpaque(false); // switch off background fill only for this copy
-                        tvChild.getBitmap(childBitmapBuffer);
-                        applyTransformations(c, view, child);
-                        c.drawBitmap(childBitmapBuffer, 0, 0, paint);
-                    } finally {
-                        tvChild.setOpaque(wasOpaque);
-                        c.restoreToCount(countCanvasSave);
-                        recycleBitmap(childBitmapBuffer);
-                    }
-                } else if (child instanceof SurfaceView && handleGLSurfaceView) {
-                    final SurfaceView svChild = (SurfaceView)child;
-
-                    final Bitmap childBitmapBuffer = captureSurfaceView(svChild);
-                    if (childBitmapBuffer != null) {
-                        final int countCanvasSave = c.save();
-                        try {
-                            applyTransformations(c, view, child);
-                            c.drawBitmap(childBitmapBuffer, 0, 0, paint);
-                        } finally {
-                            c.restoreToCount(countCanvasSave);
-                            recycleBitmap(childBitmapBuffer);
-                        }
-                    }
-                }
-            }
-
-            drawMasks(c, maskInfosRef.get());
 
             // captureScreen comes here when it has no window copy (below Android 8, with
             // handleGLSurfaceViewOnAndroid, or when the copy failed), so add the windows here too.
@@ -904,6 +865,7 @@ public class ViewShot {
             // recycle when it reaches it. If the runnable already won the
             // race, getAndSet returns null and we skip.
             if (uiTaskFinished.get()) {
+                recycleBitmaps(svToRecycle);
                 final Bitmap toRecycle = originalToRecycle.getAndSet(null);
                 if (toRecycle != null) recycleBitmap(toRecycle);
             }
@@ -1482,12 +1444,333 @@ public class ViewShot {
         return ms;
     }
 
-    /**
-     * Concat all the transformation matrix's from parent to child.
-     */
-    private void applyTransformations(final Canvas c, @NonNull final View root, @NonNull final View child) {
-        c.concat(computeRelativeTransform(child, root));
+    //region Z-ordered TextureView / SurfaceView overlay compositing
+    @NonNull
+    static List<View> getChildrenInDrawingOrder(@NonNull final ViewGroup group) {
+        final int count = group.getChildCount();
+        final List<View> ordered = new ArrayList<>(count);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            final boolean[] seen = new boolean[count];
+            for (int i = 0; i < count; i++) {
+                final int idx;
+                try {
+                    idx = group.getChildDrawingOrder(i);
+                } catch (RuntimeException ex) {
+                    ordered.clear();
+                    break;
+                }
+                if (idx < 0 || idx >= count || seen[idx]) {
+                    ordered.clear();
+                    break;
+                }
+                seen[idx] = true;
+                final View child = group.getChildAt(idx);
+                if (child != null) ordered.add(child);
+            }
+        }
+        if (ordered.isEmpty() && count > 0) {
+            for (int i = 0; i < count; i++) {
+                final View child = group.getChildAt(i);
+                if (child != null) ordered.add(child);
+            }
+        }
+        Collections.sort(ordered, (a, b) -> Float.compare(a.getZ(), b.getZ()));
+        return ordered;
     }
+
+    /**
+     * Collect visible, non-empty {@link TextureView}s (and {@link SurfaceView}s
+     * when {@code includeSurfaceViews} is true) inside {@code root} in drawing
+     * order. {@code root}'s own alpha is ignored (matching {@link View#draw(Canvas)}
+     * so {@code opacity: 0} share cards still capture), while hidden or
+     * zero-alpha descendant subtrees are skipped.
+     */
+    @NonNull
+    static List<View> collectVisibleDeferredViews(
+            @NonNull final View root,
+            final boolean includeSurfaceViews) {
+        return collectVisibleDeferredViews(root, includeSurfaceViews, Collections.<View>emptySet());
+    }
+
+    @NonNull
+    static List<View> collectVisibleDeferredViews(
+            @NonNull final View root,
+            final boolean includeSurfaceViews,
+            @NonNull final Set<View> maskedNodes) {
+        final View captureRoot = root.getRootView();
+        if (!hasDeferredViews(root, true, captureRoot, includeSurfaceViews, maskedNodes)) {
+            return Collections.emptyList();
+        }
+        final List<View> result = new ArrayList<>();
+        collectVisibleDeferredViewsImpl(root, true, captureRoot, includeSurfaceViews, maskedNodes, result);
+        return result;
+    }
+
+    private static boolean hasDeferredViews(
+            @NonNull final View v,
+            final boolean isRoot,
+            @Nullable final View captureRoot,
+            final boolean includeSurfaceViews,
+            @NonNull final Set<View> maskedNodes) {
+        // A React Native Modal returns its dialog's views as its own children. They are in
+        // another window, which drawWindowsAbove draws, so skip them here.
+        if (v.getRootView() != captureRoot) return false;
+        if (maskedNodes.contains(v)) return false;
+        if (!isRoot && (v.getVisibility() != VISIBLE || v.getAlpha() <= 0f)) return false;
+        if (v instanceof TextureView || (includeSurfaceViews && v instanceof SurfaceView)) {
+            return v.getVisibility() == VISIBLE && v.getWidth() > 0 && v.getHeight() > 0;
+        }
+        if (v instanceof ViewGroup) {
+            final ViewGroup g = (ViewGroup) v;
+            for (int i = 0, n = g.getChildCount(); i < n; i++) {
+                final View child = g.getChildAt(i);
+                if (child != null && hasDeferredViews(child, false, captureRoot, includeSurfaceViews, maskedNodes)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void collectVisibleDeferredViewsImpl(
+            @NonNull final View v,
+            final boolean isRoot,
+            @Nullable final View captureRoot,
+            final boolean includeSurfaceViews,
+            @NonNull final Set<View> maskedNodes,
+            @NonNull final List<View> result) {
+        if (v.getRootView() != captureRoot) return;
+        if (maskedNodes.contains(v)) return;
+        if (!isRoot && (v.getVisibility() != VISIBLE || v.getAlpha() <= 0f)) return;
+        if (v instanceof TextureView || (includeSurfaceViews && v instanceof SurfaceView)) {
+            if (v.getVisibility() == VISIBLE && v.getWidth() > 0 && v.getHeight() > 0) {
+                result.add(v);
+            }
+            return;
+        }
+        if (v instanceof ViewGroup) {
+            for (final View child : getChildrenInDrawingOrder((ViewGroup) v)) {
+                collectVisibleDeferredViewsImpl(child, false, captureRoot, includeSurfaceViews, maskedNodes, result);
+            }
+        }
+    }
+
+    @NonNull
+    static List<View> collectOverlaysAbove(@NonNull final View root, @NonNull final View target) {
+        final List<View> overlays = new ArrayList<>();
+        final View captureRoot = root.getRootView();
+        View current = target;
+        while (current != null && current != root) {
+            final ViewParent parent = current.getParent();
+            if (!(parent instanceof ViewGroup)) break;
+            final List<View> ordered = getChildrenInDrawingOrder((ViewGroup) parent);
+            final int idx = ordered.indexOf(current);
+            if (idx >= 0) {
+                for (int i = idx + 1; i < ordered.size(); i++) {
+                    final View sibling = ordered.get(i);
+                    if (sibling.getRootView() != captureRoot) continue;
+                    if (sibling.getVisibility() == VISIBLE && sibling.getAlpha() > 0f) {
+                        overlays.add(sibling);
+                    }
+                }
+            }
+            current = (ViewGroup) parent;
+        }
+        return overlays;
+    }
+
+    private static float applyRelativeTransformsAndClips(
+            @NonNull final Canvas c,
+            @NonNull final View root,
+            @NonNull final View target,
+            final boolean isBitmapTarget) {
+        final List<View> ancestors = walkAncestors(target, root);
+        float effectiveAlpha = 1f;
+        if (root instanceof ViewGroup) {
+            clipPaddingIfNeeded(c, (ViewGroup) root);
+        }
+        for (int i = ancestors.size() - 1; i >= 0; i--) {
+            final View v = ancestors.get(i);
+            effectiveAlpha *= v.getAlpha();
+            final float sx = v.getScaleX();
+            final float sy = v.getScaleY();
+            if (effectiveAlpha <= 0f || sx == 0f || sy == 0f) return 0f;
+
+            c.translate(v.getLeft(), v.getTop());
+            final Matrix matrix = v.getMatrix();
+            if (matrix != null && !matrix.isIdentity()) {
+                c.concat(matrix);
+            }
+            final Rect clipBounds = v.getClipBounds();
+            if (clipBounds != null) {
+                c.clipRect(clipBounds);
+            }
+            final boolean isTarget = (i == 0);
+            if (isTarget && isBitmapTarget) {
+                if (v.getWidth() > 0 && v.getHeight() > 0) {
+                    c.clipRect(0, 0, v.getWidth(), v.getHeight());
+                }
+                continue;
+            }
+            final ViewParent vp = v.getParent();
+            if (((vp instanceof ViewGroup && ((ViewGroup) vp).getClipChildren())
+                    || (!isTarget && v instanceof ViewGroup && clipsDescendants((ViewGroup) v)))
+                    && v.getWidth() > 0 && v.getHeight() > 0) {
+                c.clipRect(0, 0, v.getWidth(), v.getHeight());
+            }
+            if (!isTarget && v instanceof ViewGroup) {
+                clipPaddingIfNeeded(c, (ViewGroup) v);
+            }
+            if (v.getScrollX() != 0 || v.getScrollY() != 0) {
+                c.translate(-v.getScrollX(), -v.getScrollY());
+            }
+        }
+        return effectiveAlpha;
+    }
+
+    private static boolean clipsDescendants(@NonNull final ViewGroup vg) {
+        if (vg instanceof ReactOverflowView) {
+            final String overflow = ((ReactOverflowView) vg).getOverflow();
+            return overflow != null && !"visible".equals(overflow);
+        }
+        return false;
+    }
+
+    private static void clipPaddingIfNeeded(@NonNull final Canvas c, @NonNull final ViewGroup vg) {
+        if (!vg.getClipToPadding()) return;
+        final int pl = vg.getPaddingLeft();
+        final int pt = vg.getPaddingTop();
+        final int pr = vg.getPaddingRight();
+        final int pb = vg.getPaddingBottom();
+        if ((pl | pt | pr | pb) != 0 && vg.getWidth() > 0 && vg.getHeight() > 0) {
+            c.clipRect(pl, pt, vg.getWidth() - pr, vg.getHeight() - pb);
+        }
+    }
+
+    /**
+     * Capture visible {@link SurfaceView}s on the background executor thread
+     * (PixelCopy delivers callbacks on the main looper, so awaiting it on the
+     * UI thread would deadlock).
+     */
+    @NonNull
+    private Map<SurfaceView, Bitmap> captureSurfaceViews(@NonNull final View root) {
+        final AtomicReference<List<View>> svRef = new AtomicReference<>();
+        runOnUiThreadBlocking(cancelled -> {
+            if (!cancelled.get()) {
+                final Set<View> maskedNodes = new HashSet<>();
+                collectMaskViews(root, root, new ArrayList<MaskInfo>(), maskedNodes);
+                svRef.set(collectVisibleDeferredViews(root, true, maskedNodes));
+            }
+        }, new AtomicBoolean(false));
+        final List<View> views = svRef.get();
+        if (views == null || views.isEmpty()) return Collections.emptyMap();
+
+        final Map<SurfaceView, Bitmap> captured = new IdentityHashMap<>();
+        boolean ok = false;
+        try {
+            for (final View v : views) {
+                if (v instanceof SurfaceView) {
+                    final Bitmap bmp = captureSurfaceView((SurfaceView) v);
+                    if (bmp != null) captured.put((SurfaceView) v, bmp);
+                }
+            }
+            ok = true;
+            return captured;
+        } finally {
+            if (!ok) {
+                for (final Bitmap b : captured.values()) recycleBitmap(b);
+            }
+        }
+    }
+
+    private static void recycleBitmaps(@NonNull final AtomicReference<Collection<Bitmap>> ref) {
+        final Collection<Bitmap> bitmaps = ref.getAndSet(null);
+        if (bitmaps != null) {
+            for (final Bitmap b : bitmaps) recycleBitmap(b);
+        }
+    }
+
+    private static void compositeDeferredViews(
+            @NonNull final Canvas c,
+            @NonNull final View root,
+            @NonNull final Paint basePaint,
+            @NonNull final Map<SurfaceView, Bitmap> surfaceBitmaps,
+            @NonNull final Set<View> maskedNodes) {
+        final List<View> targets = collectVisibleDeferredViews(root, !surfaceBitmaps.isEmpty(), maskedNodes);
+        if (targets.isEmpty()) return;
+
+        Matrix identity = null;
+        for (final View target : targets) {
+            if (target instanceof TextureView) {
+                final TextureView tv = (TextureView) target;
+                final boolean wasOpaque = tv.isOpaque();
+                final Bitmap buffer = getExactBitmapForScreenshot(tv.getWidth(), tv.getHeight());
+                try {
+                    tv.setOpaque(false); // switch off background fill only for this copy
+                    tv.getBitmap(buffer);
+                    if (identity == null) identity = new Matrix();
+                    compositeBitmapWithOverlays(c, identity, root, tv, buffer, basePaint);
+                } finally {
+                    tv.setOpaque(wasOpaque);
+                    recycleBitmap(buffer);
+                }
+            } else if (target instanceof SurfaceView) {
+                final Bitmap svBitmap = surfaceBitmaps.get(target);
+                if (svBitmap != null) {
+                    if (identity == null) identity = new Matrix();
+                    compositeBitmapWithOverlays(c, identity, root, target, svBitmap, basePaint);
+                }
+            }
+        }
+    }
+
+    private static void compositeBitmapWithOverlays(
+            @NonNull final Canvas c,
+            @NonNull final Matrix identityMatrix,
+            @NonNull final View root,
+            @NonNull final View target,
+            @NonNull final Bitmap targetBitmap,
+            @NonNull final Paint basePaint) {
+        final int clipSave = c.save();
+        try {
+            final float targetAlpha = applyRelativeTransformsAndClips(c, root, target, true);
+            if (targetAlpha <= 0f) return;
+
+            final Paint paint;
+            if (targetAlpha < 1f) {
+                paint = new Paint(basePaint);
+                paint.setAlpha(Math.round(targetAlpha * 255f));
+            } else {
+                paint = basePaint;
+            }
+            c.drawBitmap(targetBitmap, 0, 0, paint);
+
+            // Re-draw sibling subtrees painted after target while keeping the
+            // canvas clipped to target's region so semi-transparent overlays
+            // outside target are not double-blended.
+            final List<View> overlays = collectOverlaysAbove(root, target);
+            if (!overlays.isEmpty()) {
+                //noinspection deprecation — fresh software Canvas(Bitmap); keeps device-space clip
+                c.setMatrix(identityMatrix);
+                for (final View overlay : overlays) {
+                    final int overlaySave = c.save();
+                    try {
+                        final float alpha = applyRelativeTransformsAndClips(c, root, overlay, false);
+                        if (alpha <= 0f) continue;
+                        if (alpha < 1f) {
+                            c.saveLayerAlpha(null, Math.round(alpha * 255f));
+                        }
+                        overlay.draw(c);
+                    } finally {
+                        c.restoreToCount(overlaySave);
+                    }
+                }
+            }
+        } finally {
+            c.restoreToCount(clipSave);
+        }
+    }
+    //endregion
 
     public static final String MASK_TAG_PREFIX = "rn-view-shot-mask:";
 
