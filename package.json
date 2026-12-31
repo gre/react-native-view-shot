@@ -8,8 +8,8 @@
   "react-native": "src/index.tsx",
   "exports": {
     ".": {
-      "react-native": "./src/index.tsx",
       "types": "./lib/index.d.ts",
+      "react-native": "./src/index.tsx",
       "import": "./lib/index.js",
       "default": "./lib/index.js"
     },
