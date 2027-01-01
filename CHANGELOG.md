@@ -1,5 +1,11 @@
 # react-native-view-shot
 
+## 6.4.2
+
+### Patch Changes
+
+- [#808](https://github.com/gre/react-native-view-shot/pull/808) [`a6e8842`](https://github.com/gre/react-native-view-shot/commit/a6e8842fce923006a8aa31aea4a638bf765a8da1) Thanks [@kr1shhna](https://github.com/kr1shhna)! - List the `types` condition first in `exports`, so TypeScript projects with `react-native` in `customConditions` use the published declarations instead of type-checking the source.
+
 ## 6.4.1
 
 ### Patch Changes
